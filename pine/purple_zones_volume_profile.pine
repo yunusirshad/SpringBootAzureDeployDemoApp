@@ -5,11 +5,12 @@
 //    20 days (5-minute candles), 3 months and 1 year (daily candles). Each profile's zone is the band around its POC
 //    holding 20% of its volume. The ONE purple zone drawn is where the most timeframes agree (ties: nearest the
 //    price), and only if at least "Minimum timeframes" agree.
-// 2) Volume Profile: the profile of the last N bars of the CHART's timeframe, drawn as one dark red POC line labelled
-//    "POC: price". Optionally, the chart profile's own 20% zone counts as a sixth timeframe ("chart") in the vote.
+// 2) POC: one dark red line labelled "POC: price", from the source picked in the settings (default: the middle of
+//    the purple zone core, i.e. all timeframes combined), plus each timeframe's POC as a dotted line. The chart
+//    profile is built from the last N bars of the chart's timeframe. Optionally, the chart profile's own 20% zone counts as a sixth timeframe ("chart") in the vote.
 // Every candle's volume is spread evenly across the price rows its high-low range covers (no volume counts as 1).
 // Purple zones are levels where price tends to trade and react (support / resistance), not targets price must reach.
-indicator("Purple Zones + Volume Profile", shorttitle = "PZ + VP", overlay = true, max_boxes_count = 10, max_labels_count = 5, max_lines_count = 500, max_bars_back = 5000)
+indicator("Purple Zones + Volume Profile", shorttitle = "PZ + VP", overlay = true, max_boxes_count = 10, max_labels_count = 10, max_lines_count = 500, max_bars_back = 5000)
 
 // ---- inputs: purple zones ----------------------------------------------------------------------------------------
 gPZ        = "Purple zones"
@@ -22,7 +23,10 @@ zoneColor  = input.color(color.new(#6d28d9, 0), "Purple", group = gPZ, display =
 
 // ---- inputs: volume profile (chart) ------------------------------------------------------------------------------
 gVP        = "Volume profile (chart timeframe)"
-vpShow     = input.bool(true, "Show the POC line", group = gVP, display = display.none)
+vpShow     = input.bool(true, "Show the main POC line", group = gVP, display = display.none)
+pocSrc     = input.string("Combined (purple zone core)", "Main POC from", options = ["Combined (purple zone core)", "Chart (lookback bars)", "Yesterday", "5 days", "20 days", "3 months", "1 year"], group = gVP, display = display.none, tooltip = "Combined = the middle of the purple zone's core, where the most timeframes overlap (falls back to the chart POC when there is no purple zone). The other choices give the same line on every chart timeframe, except Chart.")
+showTfPoc  = input.bool(true, "Also show each timeframe's POC (dotted)", group = gVP, display = display.none)
+tfPocColor = input.color(color.new(#dc2626, 0), "Timeframe POC color", group = gVP, display = display.none)
 vpConfl    = input.bool(false, "Count the chart profile as a timeframe in the purple-zone vote", group = gVP, display = display.none)
 vpLook     = input.int(200, "Lookback bars", minval = 10, maxval = 3000, group = gVP, display = display.none)
 vpRows     = input.int(100, "Rows", minval = 10, maxval = 300, group = gVP, display = display.none)
@@ -146,6 +150,8 @@ float sCoreLo = na
 float sCoreHi = na
 int sScore = 0
 float vpPocPrice = na
+float mainPoc = na
+string mainName = ""
 
 if barstate.islast
     for b in drawn
@@ -278,13 +284,53 @@ if barstate.islast
         drawn.push(box.new(left, sCoreHi, right, sCoreLo, border_color = color.new(zoneColor, 20), border_style = line.style_dashed, bgcolor = color.new(zoneColor, math.max(40, 88 - 9 * sScore)), extend = extend.right))
         tags.push(label.new(left, sHi, "Purple zone ×" + str.tostring(sScore) + " · " + zWho.get(best), style = label.style_label_lower_left, color = color.new(zoneColor, 100), textcolor = zoneColor, size = size.small))
 
-    // -- draw the chart volume profile --
-    if vpShow and vPoc >= 0
-        // only the POC: a dark red line across the lookback, with "POC: price" at its right end
-        int xL = bar_index - vN + 1
-        int xR = bar_index + vpOffset
-        vpDrawn.push(line.new(xL, vpPocPrice, xR, vpPocPrice, color = vpPocColor, width = vpThick))
-        tags.push(label.new(xR, vpPocPrice, "POC: " + str.tostring(vpPocPrice, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small))
+    // -- the main POC: from the source picked in the settings --
+    int xR = bar_index + vpOffset
+    bool fromChart = false
+    switch pocSrc
+        "Combined (purple zone core)" =>
+            if best >= 0
+                mainPoc := (sCoreLo + sCoreHi) / 2
+                mainName := "combined ×" + str.tostring(sScore)
+            else
+                mainPoc := vpPocPrice
+                mainName := "chart"
+                fromChart := true
+        "Chart (lookback bars)" =>
+            mainPoc := vpPocPrice
+            mainName := "chart"
+            fromChart := true
+        "Yesterday" =>
+            mainPoc := iPy
+            mainName := "yesterday"
+        "5 days" =>
+            mainPoc := iP5
+            mainName := "5 days"
+        "20 days" =>
+            mainPoc := iP20
+            mainName := "20 days"
+        "3 months" =>
+            mainPoc := dP63
+            mainName := "3 months"
+        "1 year" =>
+            mainPoc := dP252
+            mainName := "1 year"
+
+    // -- each timeframe's POC: thin dotted lines, "POC 20D: price" --
+    if showTfPoc
+        tfP = array.from(useIntra ? iPy : na, useIntra ? iP5 : na, useIntra ? iP20 : na, dP63, dP252)
+        tfN = array.from("1D", "5D", "20D", "3M", "1Y")
+        for j = 0 to 4
+            float p = tfP.get(j)
+            if not na(p)
+                vpDrawn.push(line.new(left, p, xR, p, color = tfPocColor, width = 1, style = line.style_dotted))
+                tags.push(label.new(xR, p, "POC " + tfN.get(j) + ": " + str.tostring(p, format.mintick), style = label.style_label_left, color = color.new(tfPocColor, 100), textcolor = tfPocColor, size = size.tiny))
+
+    // -- the main POC line: dark red, with "POC: price" at its right end --
+    if vpShow and not na(mainPoc)
+        int xL = fromChart ? bar_index - vN + 1 : left
+        vpDrawn.push(line.new(xL, mainPoc, xR, mainPoc, color = vpPocColor, width = vpThick))
+        tags.push(label.new(xR, mainPoc, "POC: " + str.tostring(mainPoc, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small))
 
     if showTable
         tbl.clear(0, 0, 1, 6)
@@ -305,11 +351,12 @@ if barstate.islast
         else
             tbl.cell(0, 0, "Purple zone", text_color = color.white, text_size = tsz, bgcolor = zoneColor, text_halign = text.align_left)
             tbl.cell(1, 0, "None: fewer than " + str.tostring(minScore) + " timeframes agree", text_color = tableText, text_size = tsz, text_halign = text.align_left)
-        if vpShow and vPoc >= 0
-            string pocWhere = best >= 0 and vpPocPrice >= sLo and vpPocPrice <= sHi ? " (inside the purple zone)" : ""
-            tbl.cell(0, 5, "Chart POC", text_color = tableText, text_size = tsz, text_halign = text.align_left)
-            tbl.cell(1, 5, str.tostring(vpPocPrice, format.mintick) + pocWhere, text_color = vpPocColor, text_size = tsz, text_halign = text.align_left)
-            tbl.cell(0, 6, "Value area", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+        if not na(mainPoc)
+            string pocWhere = best >= 0 and mainPoc >= sLo and mainPoc <= sHi ? ", inside the purple zone" : ""
+            tbl.cell(0, 5, "POC", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 5, str.tostring(mainPoc, format.mintick) + " (" + mainName + pocWhere + ")", text_color = color.new(#f87171, 0), text_size = tsz, text_halign = text.align_left)
+        if vPoc >= 0
+            tbl.cell(0, 6, "Chart value area", text_color = tableText, text_size = tsz, text_halign = text.align_left)
             tbl.cell(1, 6, str.tostring(vLo + vVaA * vStep, format.mintick) + " – " + str.tostring(vLo + (vVaZ + 1) * vStep, format.mintick), text_color = tableText, text_size = tsz, text_halign = text.align_left)
 
 // hidden outputs (data window / alerts)
@@ -317,5 +364,6 @@ plot(sCoreLo, "Purple zone core low", color = zoneColor, display = display.data_
 plot(sCoreHi, "Purple zone core high", color = zoneColor, display = display.data_window)
 plot(sScore, "Purple zone score", display = display.data_window)
 plot(vpPocPrice, "Chart POC", color = vpPocColor, display = display.data_window)
+plot(mainPoc, "Main POC", color = vpPocColor, display = display.data_window)
 alertcondition(not na(sCoreLo) and low <= sCoreHi and high >= sCoreLo, "Price at the purple zone", "{{ticker}} is trading at its purple zone")
-alertcondition(not na(vpPocPrice) and low <= vpPocPrice and high >= vpPocPrice, "Price at the chart POC", "{{ticker}} is trading at its volume-profile POC")
+alertcondition(not na(mainPoc) and low <= mainPoc and high >= mainPoc, "Price at the main POC", "{{ticker}} is trading at its POC")
