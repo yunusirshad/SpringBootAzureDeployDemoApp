@@ -5,46 +5,40 @@
 //    20 days (5-minute candles), 3 months and 1 year (daily candles). Each profile's zone is the band around its POC
 //    holding 20% of its volume. The ONE purple zone drawn is where the most timeframes agree (ties: nearest the
 //    price), and only if at least "Minimum timeframes" agree.
-// 2) Volume Profile: a histogram of the last N chart bars (POC, value area, VAH / VAL lines), drawn to the right of
-//    the price. Rows inside the purple zone are tinted purple. Optionally, the chart profile's own 20% zone counts as
-//    a sixth timeframe ("chart") in the purple-zone vote.
+// 2) Volume Profile: the profile of the last N bars of the CHART's timeframe, drawn as one dark red POC line labelled
+//    "POC: price". Optionally, the chart profile's own 20% zone counts as a sixth timeframe ("chart") in the vote.
 // Every candle's volume is spread evenly across the price rows its high-low range covers (no volume counts as 1).
 // Purple zones are levels where price tends to trade and react (support / resistance), not targets price must reach.
 indicator("Purple Zones + Volume Profile", shorttitle = "PZ + VP", overlay = true, max_boxes_count = 10, max_labels_count = 5, max_lines_count = 500, max_bars_back = 5000)
 
 // ---- inputs: purple zones ----------------------------------------------------------------------------------------
 gPZ        = "Purple zones"
-share      = input.float(20, "Zone = % of a profile's volume around its POC", minval = 5, maxval = 60, step = 5, group = gPZ) / 100
-nBins      = input.int(120, "Price bins per profile", minval = 40, maxval = 300, group = gPZ)
-useIntra   = input.bool(true, "Use 5-minute profiles (yesterday, 5 days, 20 days)", group = gPZ)
-minScore   = input.int(3, "Minimum timeframes that must agree (strength)", minval = 2, maxval = 6, group = gPZ)
-drawBack   = input.int(150, "Draw zones back this many bars", minval = 20, maxval = 1000, group = gPZ)
-zoneColor  = input.color(color.new(#6d28d9, 0), "Purple", group = gPZ)
+share      = input.float(20, "Zone = % of a profile's volume around its POC", minval = 5, maxval = 60, step = 5, group = gPZ, display = display.none) / 100
+nBins      = input.int(120, "Price bins per profile", minval = 40, maxval = 300, group = gPZ, display = display.none)
+useIntra   = input.bool(true, "Use 5-minute profiles (yesterday, 5 days, 20 days)", group = gPZ, display = display.none)
+minScore   = input.int(3, "Minimum timeframes that must agree (strength)", minval = 2, maxval = 6, group = gPZ, display = display.none)
+drawBack   = input.int(150, "Draw zones back this many bars", minval = 20, maxval = 1000, group = gPZ, display = display.none)
+zoneColor  = input.color(color.new(#6d28d9, 0), "Purple", group = gPZ, display = display.none)
 
 // ---- inputs: volume profile (chart) ------------------------------------------------------------------------------
 gVP        = "Volume profile (chart timeframe)"
-vpShow     = input.bool(true, "Show the volume profile", group = gVP)
-vpConfl    = input.bool(false, "Count the chart profile as a timeframe in the purple-zone vote", group = gVP)
-vpLook     = input.int(200, "Lookback bars", minval = 10, maxval = 3000, group = gVP)
-vpRows     = input.int(100, "Rows", minval = 10, maxval = 300, group = gVP)
-vpType     = input.string("Both", "Volume type", options = ["Both", "Bullish", "Bearish"], group = gVP)
-vpWidth    = input.int(50, "Length of the longest row (bars)", minval = 5, maxval = 200, group = gVP)
-vpOffset   = input.int(70, "Right offset (bars)", minval = 0, maxval = 300, group = gVP)
-vpThick    = input.int(2, "Row thickness", minval = 1, maxval = 30, group = gVP)
-vpVA       = input.int(70, "Value area %", minval = 5, maxval = 95, group = gVP)
-vpColor    = input.color(color.new(color.gray, 50), "Row color", group = gVP)
-vpVAColor  = input.color(color.new(color.blue, 40), "Value area color", group = gVP)
-vpPocColor = input.color(color.red, "POC color", group = gVP)
-vpTint     = input.bool(true, "Tint rows inside the purple zone", group = gVP)
-vpLines    = input.bool(true, "Show POC / VAH / VAL lines", group = gVP)
+vpShow     = input.bool(true, "Show the POC line", group = gVP, display = display.none)
+vpConfl    = input.bool(false, "Count the chart profile as a timeframe in the purple-zone vote", group = gVP, display = display.none)
+vpLook     = input.int(200, "Lookback bars", minval = 10, maxval = 3000, group = gVP, display = display.none)
+vpRows     = input.int(100, "Rows", minval = 10, maxval = 300, group = gVP, display = display.none)
+vpType     = input.string("Both", "Volume type", options = ["Both", "Bullish", "Bearish"], group = gVP, display = display.none)
+vpOffset   = input.int(10, "POC line extends this many bars to the right", minval = 0, maxval = 300, group = gVP, display = display.none)
+vpThick    = input.int(2, "POC line thickness", minval = 1, maxval = 10, group = gVP, display = display.none)
+vpVA       = input.int(70, "Value area % (table only)", minval = 5, maxval = 95, group = gVP, display = display.none)
+vpPocColor = input.color(#8b0000, "POC color", group = gVP, display = display.none)
 
 // ---- inputs: table -----------------------------------------------------------------------------------------------
 gT         = "Table"
-showTable  = input.bool(true, "Show the table", group = gT)
-tablePos   = input.string("Top right", "Table position", options = ["Top right", "Bottom right", "Top left", "Bottom left"], group = gT)
-tableBg    = input.color(color.new(#1e1b2e, 0), "Table background", group = gT)
-tableText  = input.color(color.white, "Table text", group = gT)
-tableSize  = input.string("Normal", "Table text size", options = ["Small", "Normal", "Large"], group = gT)
+showTable  = input.bool(true, "Show the table", group = gT, display = display.none)
+tablePos   = input.string("Top right", "Table position", options = ["Top right", "Bottom right", "Top left", "Bottom left"], group = gT, display = display.none)
+tableBg    = input.color(color.new(#1e1b2e, 0), "Table background", group = gT, display = display.none)
+tableText  = input.color(color.white, "Table text", group = gT, display = display.none)
+tableSize  = input.string("Normal", "Table text size", options = ["Small", "Normal", "Large"], group = gT, display = display.none)
 
 // ---- grow a band out from the POC, always toward the heavier neighbour, until it holds `target` volume -----------
 grow(array<float> vols, int p, float target) =>
@@ -286,23 +280,11 @@ if barstate.islast
 
     // -- draw the chart volume profile --
     if vpShow and vPoc >= 0
-        float maxV = vVols.max()
-        int x2 = bar_index + vpOffset
-        for k = 0 to vpRows - 1
-            int len = int(math.round(vVols.get(k) / maxV * vpWidth))
-            if len > 0
-                float y = vLo + (k + 0.5) * vStep
-                bool inZone = vpTint and best >= 0 and y >= sLo and y <= sHi
-                color c = k == vPoc ? vpPocColor : inZone ? color.new(zoneColor, 30) : k >= vVaA and k <= vVaZ ? vpVAColor : vpColor
-                vpDrawn.push(line.new(x2 - len, y, x2, y, color = c, width = vpThick))
-        if vpLines
-            int xL = bar_index - vN + 1
-            int xR = x2 - vpWidth - 2
-            float vah = vLo + (vVaZ + 1) * vStep
-            float val = vLo + vVaA * vStep
-            vpDrawn.push(line.new(xL, vpPocPrice, xR, vpPocPrice, color = vpPocColor, width = 1))
-            vpDrawn.push(line.new(xL, vah, xR, vah, color = vpVAColor, width = 1, style = line.style_dashed))
-            vpDrawn.push(line.new(xL, val, xR, val, color = vpVAColor, width = 1, style = line.style_dashed))
+        // only the POC: a dark red line across the lookback, with "POC: price" at its right end
+        int xL = bar_index - vN + 1
+        int xR = bar_index + vpOffset
+        vpDrawn.push(line.new(xL, vpPocPrice, xR, vpPocPrice, color = vpPocColor, width = vpThick))
+        tags.push(label.new(xR, vpPocPrice, "POC: " + str.tostring(vpPocPrice, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small))
 
     if showTable
         tbl.clear(0, 0, 1, 6)
