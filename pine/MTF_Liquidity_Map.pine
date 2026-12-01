@@ -56,11 +56,7 @@ leftKey   = input.color(color.new(#ff9f1a, 70), "Left part (key levels)", group 
 leftHeat  = input.color(color.new(#2f3cff, 60), "Left part (heatmap)", group = grpA, display = display.none)
 showHeatLbl = input.bool(true, "Label touched heatmap levels", group = grpA, display = display.none)
 
-grpT      = "Absorption table"
-showTable = input.bool(true, "Show absorption table", group = grpT, display = display.none)
-tblPos    = input.string("Top right", "Position", ["Top right", "Bottom right", "Top left", "Bottom left", "Middle right"], group = grpT, display = display.none)
-tblSize   = input.string("Small", "Text size", ["Tiny", "Small", "Normal", "Large"], group = grpT, display = display.none)
-tblHeat   = input.int(3, "Nearest heatmap levels above / below", 0, 8, group = grpT, display = display.none)
+grpT      = "Zone text"
 lblSize   = input.string("Normal", "Chart label size", ["Small", "Normal", "Large"], group = grpT, display = display.none)
 showZoneLbl = input.bool(true, "Absorbed / Left / Taken text above each zone", group = grpT, display = display.none)
 zoneLblOff  = input.int(8, "Zone text: bars right of last candle", -300, 300, group = grpT, display = display.none)
@@ -883,98 +879,6 @@ if barstate.islast
                 box tb = takenBoxes.get(j)
                 infoLabels.push(zoneText(tb.get_right(), tb.get_top(), "TAKEN  ·  Absorbed 100% | Left 0%"))
 
-
-// ─── Absorption table (always on screen) ────────────────────────
-tPos = tblPos == "Top right" ? position.top_right : tblPos == "Bottom right" ? position.bottom_right : tblPos == "Top left" ? position.top_left : tblPos == "Bottom left" ? position.bottom_left : position.middle_right
-tSz  = tblSize == "Tiny" ? size.tiny : tblSize == "Large" ? size.large : tblSize == "Normal" ? size.normal : size.small
-var table tbl = table.new(tPos, 10, 40, bgcolor = color.new(#131722, 10), border_color = color.new(#363a45, 0), border_width = 1, frame_color = color.new(#363a45, 0), frame_width = 1)
-
-cell(int c, int r, string t, color tc) =>
-    tbl.cell(c, r, t, text_color = tc, text_size = tSz, text_halign = c == 0 ? text.align_left : text.align_right)
-
-statusOf(bool taken, bool grabbed, float a, bool absorbing) =>
-    taken ? "TAKEN" : absorbing ? "ABSORBED" : grabbed ? "GRAB" : a > 0 ? "Partial" : "Untouched"
-
-statusCol(string st) =>
-    st == "TAKEN" ? color.gray : st == "ABSORBED" ? #ff5252 : st == "GRAB" ? #ff9f1a : st == "Partial" ? #ffd600 : #26a69a
-
-if showTable and barstate.islast
-    tbl.clear(0, 0, 9, 39)
-    color hd = color.new(#d1d4dc, 0)
-    cell(0, 0, "Level", hd)
-    cell(1, 0, "Side", hd)
-    cell(2, 0, "Price", hd)
-    cell(3, 0, "Strength", hd)
-    cell(4, 0, "Absorbed", hd)
-    cell(5, 0, "Left", hd)
-    cell(6, 0, "Buy " + unitW, hd)
-    cell(7, 0, "Sell " + unitW, hd)
-    cell(8, 0, "Δ", hd)
-    cell(9, 0, "Status", hd)
-    int row = 1
-    // key levels, highest price first
-    array<float> kp = array.new<float>()
-    for k in keys
-        kp.push(nz(k.price, -1e12))
-    array<int> kOrd = kp.sort_indices(order.descending)
-    for idx in kOrd
-        Key k = keys.get(idx)
-        if not na(k.price) and not (hideTaken and k.taken)
-            float a  = k.taken ? 1.0 : absorbedOf(k.side, k.price, k.w, k.deepest)
-            string st = statusOf(k.taken, k.grabbed, a, isAbsorbing(k.side, k.ordB, k.ordS, k.taken))
-            color tc = k.taken ? color.gray : keyCol
-            cell(0, row, k.name, tc)
-            cell(1, row, sideShort(k.side), sideCol(k.side))
-            cell(2, row, str.tostring(k.price, format.mintick), tc)
-            cell(3, row, keyStrength(k.name) + ageTests(k.x1, k.tests), tc)
-            cell(4, row, fmtPct(a), a > 0 ? absCol : color.gray)
-            cell(5, row, fmtPct(1 - a), tc)
-            cell(6, row, useOrders ? fmtVol(k.ordB) : "–", #26a69a)
-            cell(7, row, useOrders ? fmtVol(k.ordS) : "–", #ef5350)
-            cell(8, row, useOrders ? fmtDelta(k.ordB - k.ordS) : "–", k.ordB - k.ordS >= 0 ? #26a69a : #ef5350)
-            cell(9, row, st, statusCol(st))
-            row += 1
-    // nearest heatmap levels above and below price
-    if tblHeat > 0 and levels.size() > 0
-        array<float> above = array.new<float>()
-        array<float> below = array.new<float>()
-        for l in levels
-            if not isWeak(l)
-                if l.price >= close
-                    above.push(l.price)
-                else
-                    below.push(l.price)
-        above.sort(order.ascending)
-        below.sort(order.descending)
-        array<float> pickP = array.new<float>()
-        for i = 0 to math.min(tblHeat, above.size()) - 1
-            if above.size() > 0
-                pickP.push(above.get(i))
-        for i = 0 to math.min(tblHeat, below.size()) - 1
-            if below.size() > 0
-                pickP.push(below.get(i))
-        pickP.sort(order.descending)
-        if pickP.size() > 0
-            cell(0, row, "Heatmap", hd)
-            row += 1
-            for pp in pickP
-                for l in levels
-                    if l.price == pp and row < 40 and not isWeak(l)
-                        float a  = absorbedOf(l.side, l.price, l.w, l.deepest)
-                        string st = statusOf(false, l.grabbed, a, isAbsorbing(l.side, l.ordB, l.ordS, false))
-                        color hc = color.new(#8a96ff, 0)
-                        cell(0, row, (l.side == 1 ? "▲ Swing high" : "▼ Swing low"), hc)
-                        cell(1, row, sideShort(l.side), sideCol(l.side))
-                        cell(2, row, str.tostring(l.price, format.mintick), hc)
-                        cell(3, row, str.tostring(l.intensity, "#.#") + "× " + heatStrength(l.intensity) + ageTests(l.x1, l.tests), hc)
-                        cell(4, row, fmtPct(a), a > 0 ? absCol : color.gray)
-                        cell(5, row, fmtPct(1 - a), hc)
-                        cell(6, row, useOrders ? fmtVol(l.ordB) : "–", #26a69a)
-                        cell(7, row, useOrders ? fmtVol(l.ordS) : "–", #ef5350)
-                        cell(8, row, useOrders ? fmtDelta(l.ordB - l.ordS) : "–", l.ordB - l.ordS >= 0 ? #26a69a : #ef5350)
-                        cell(9, row, st, statusCol(st))
-                        row += 1
-                        break
 
 // ─── Alerts ─────────────────────────────────────────────────────
 alertcondition(sigEnter, "WATCH LONG — sell-side absorbed", "MTF Liq WATCH LONG: heavy sell orders absorbed at sell-side liquidity on {{ticker}} at {{close}} — check for confirmation")
