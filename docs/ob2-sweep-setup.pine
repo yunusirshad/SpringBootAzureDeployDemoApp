@@ -23,7 +23,8 @@ indicator("OB2 Sweep Setup", "OB2 Sweep", overlay = true, max_boxes_count = 500,
 //
 // Liquidity = only SOLID (2×+) and STRONG levels: prev day / week / month H-L,
 // New York session H-L, NY premarket H-L (needs extended hours on the chart),
-// and 1H / 4H / Daily swing levels weighted by volume (≥ 2×).
+// EQH / EQL (equal highs / lows: 2 touches = Solid, 3+ = Strong, gone once traded
+// through), and 1H / 4H / Daily swing levels weighted by volume (≥ 2×).
 // Setups start only inside the session window (NY premarket + regular session).
 // Everything is decided on CLOSED candles. Track record counts a bar that hits
 // both the stop and the target as a loss. A rule, not a guarantee: check it.
@@ -49,6 +50,14 @@ halfLifeH = input.float(72.0, "Swing levels half-life (hours)", 1.0, 2000.0, gro
 mergePct  = input.float(0.05, "Merge swing levels closer than (× daily ATR)", 0.0, 1.0, 0.01, group = grpL, display = display.none)
 bandAtr   = input.float(0.1, "Liquidity band (× daily ATR): traded through = gone", 0.005, 0.5, 0.005, group = grpL, display = display.none)
 showLiq   = input.bool(true, "Draw liquidity levels", group = grpL, display = display.none)
+
+grpE     = "EQH / EQL (equal highs / lows, all timeframes merged)"
+useEq    = input.bool(true, "Use EQH / EQL as liquidity", group = grpE, tooltip = "Swing highs / lows from the chart timeframe, 15m, 1H, 4H and Daily are pooled. Swings at (almost) the same price are merged into ONE level, whatever timeframe they came from. The same swing seen on several timeframes counts as one touch. 2 touches = Solid; 3+ touches, or found on 2+ timeframes = Strong. Removed once price trades through it.", display = display.none)
+eqLen    = input.int(3, "Chart-timeframe swing strength (bars each side)", 1, 10, group = grpE, display = display.none)
+eqTol    = input.float(0.05, "Equal within (× daily ATR)", 0.005, 0.5, 0.005, group = grpE, display = display.none)
+eqMin    = input.int(2, "Minimum touches (2 = Solid and up, 3 = Strong only)", 2, 6, group = grpE, display = display.none)
+eq15     = input.bool(true, "Include 15m swings", group = grpE, display = display.none)
+eqHTF    = input.bool(true, "Include 1H / 4H / Daily swings", group = grpE, display = display.none)
 
 grpT = "Order block timeframes (OB1)"
 use1 = input.bool(false, "TF 1", inline = "t1", group = grpT, display = display.none)
@@ -163,6 +172,7 @@ pivData() =>
 [h1H, h1L, h1T, h1R] = request.security(syminfo.tickerid, "60",  pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 [h4H, h4L, h4T, h4R] = request.security(syminfo.tickerid, "240", pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 [d1H, d1L, d1T, d1R] = request.security(syminfo.tickerid, "D",   pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+[m15H, m15L, m15T, m15R] = request.security(syminfo.tickerid, "15", pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 
 addLvl(float p, float inten, int side, int t) =>
     bool merged = false
@@ -232,6 +242,104 @@ addPool(bslP, bslN, prH, "PreMkt H", showPre and intraday)
 addPool(sslP, sslN, prL, "PreMkt L", showPre and intraday)
 int nKeyB = bslP.size()
 int nKeyS = sslP.size()
+
+// ─── EQH / EQL: unswept swings from ALL timeframes, merged by price ───
+type Sw
+    float  p
+    int    t      // swing bar time
+    int    sec    // its timeframe in seconds
+    string tf
+
+var array<Sw> swHi = array.new<Sw>()
+var array<Sw> swLo = array.new<Sw>()
+float eqPH = ta.pivothigh(high, eqLen, eqLen)
+float eqPL = ta.pivotlow(low, eqLen, eqLen)
+
+addSw(array<Sw> arr, float p, int t, int sec, string tf) =>
+    if not na(p)
+        arr.push(Sw.new(p, t, sec, tf))
+        if arr.size() > 100
+            arr.shift()
+    arr.size()
+
+if swHi.size() > 0
+    for i = swHi.size() - 1 to 0
+        if high > swHi.get(i).p
+            swHi.remove(i)      // traded through: liquidity taken
+if swLo.size() > 0
+    for i = swLo.size() - 1 to 0
+        if low < swLo.get(i).p
+            swLo.remove(i)
+string chartTfLbl = chartSec >= 86400 ? "D" : chartSec >= 3600 ? str.tostring(chartSec / 3600) + "H" : str.tostring(chartSec / 60) + "m"
+addSw(swHi, eqPH, time[eqLen], chartSec, chartTfLbl)
+addSw(swLo, eqPL, time[eqLen], chartSec, chartTfLbl)
+if eq15 and chartSec < 900
+    addSw(swHi, m15H, m15T, 900, "15m")
+    addSw(swLo, m15L, m15T, 900, "15m")
+if eqHTF
+    if chartSec < 3600
+        addSw(swHi, h1H, h1T, 3600, "1H")
+        addSw(swLo, h1L, h1T, 3600, "1H")
+    if chartSec < 14400
+        addSw(swHi, h4H, h4T, 14400, "4H")
+        addSw(swLo, h4L, h4T, 14400, "4H")
+    if chartSec < 86400
+        addSw(swHi, d1H, d1T, 86400, "D")
+        addSw(swLo, d1L, d1T, 86400, "D")
+
+// Merge swings within tol into one level. Touches = distinct swings (the same swing seen on several
+// timeframes counts once). EQH level = the highest of the group, EQL = the lowest (stops sit beyond).
+eqPools(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns) =>
+    int n = sw.size()
+    if n >= 2
+        array<float> pr = array.new<float>()
+        for x in sw
+            pr.push(x.p)
+        array<int> idx = pr.sort_indices(order.ascending)
+        int i = 0
+        while i < n
+            int j = i
+            while j + 1 < n and pr.get(idx.get(j + 1)) - pr.get(idx.get(i)) <= tol
+                j += 1
+            if j > i
+                // the group, ordered by time, to count distinct touches and list the timeframes
+                array<int>    ts  = array.new<int>()
+                array<int>    sc  = array.new<int>()
+                string tfs = ""
+                int    nTf = 0
+                for k = i to j
+                    Sw x = sw.get(idx.get(k))
+                    ts.push(x.t)
+                    sc.push(x.sec)
+                    if not str.contains("+" + tfs + "+", "+" + x.tf + "+")
+                        tfs := tfs == "" ? x.tf : tfs + "+" + x.tf
+                        nTf += 1
+                array<int> ord = ts.sort_indices(order.ascending)
+                int touches = 0
+                int lastT   = na
+                int lastSec = 0
+                for o in ord
+                    int t0 = ts.get(o)
+                    int s0 = sc.get(o)
+                    if na(lastT) or t0 - lastT >= math.max(s0, lastSec) * 1000
+                        touches += 1
+                        lastT   := t0
+                        lastSec := s0
+                    else
+                        lastSec := math.max(lastSec, s0)
+                if touches >= eqMin
+                    float lvl = side == 1 ? pr.get(idx.get(j)) : pr.get(idx.get(i))
+                    bool strong = touches >= 3 or nTf >= 2
+                    ps.push(lvl)
+                    ns.push((side == 1 ? "EQH ×" : "EQL ×") + str.tostring(touches) + " (" + tfs + ") " + (strong ? "Strong" : "Solid"))
+            i := j + 1
+    ps.size()
+
+if useEq
+    eqPools(swHi, 1, eqTol * atrD, bslP, bslN)
+    eqPools(swLo, -1, eqTol * atrD, sslP, sslN)
+int nEqB = bslP.size()
+int nEqS = sslP.size()
 if useHeat
     for l in lvls
         if l.inten >= minStr
@@ -715,9 +823,9 @@ if barstate.islast
     obBoxes.clear()
     if showLiq
         for [i, p] in bslP
-            liqLine(p, bslN.get(i), i < nKeyB ? colKey : colHeat, i < nKeyB ? 2 : 1)
+            liqLine(p, bslN.get(i), i < nKeyB ? colKey : i < nEqB ? colEq : colHeat, i < nEqB ? 2 : 1)
         for [i, p] in sslP
-            liqLine(p, sslN.get(i), i < nKeyS ? colKey : colHeat, i < nKeyS ? 2 : 1)
+            liqLine(p, sslN.get(i), i < nKeyS ? colKey : i < nEqS ? colEq : colHeat, i < nEqS ? 2 : 1)
     if showOB
         if tfOk(use1, tf1)
             drawOBs(b1, 1, fmtTf(tf1))
