@@ -702,16 +702,16 @@ if eqHTF
 
 // 3 · merge swings within tol into one level; touches = distinct swings
 eqBuild(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns, array<int> xs) =>
-    int n = sw.size()
-    if n >= 2
+    int nSw = sw.size()
+    if nSw >= 2
         array<float> pr = array.new<float>()
         for x in sw
             pr.push(x.p)
         array<int> idx = pr.sort_indices(order.ascending)
         int i = 0
-        while i < n
+        while i < nSw
             int j = i
-            while j + 1 < n and pr.get(idx.get(j + 1)) - pr.get(idx.get(i)) <= tol
+            while j + 1 < nSw and pr.get(idx.get(j + 1)) - pr.get(idx.get(i)) <= tol
                 j += 1
             if j > i
                 array<int> ts = array.new<int>()
