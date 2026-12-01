@@ -126,6 +126,14 @@ colSweep  = input.color(#9c27b0, "SWEEP", group = grpTch, display = display.none
 colRunUp  = input.color(#089981, "RUN up (through a high)", group = grpTch, display = display.none)
 colRunDn  = input.color(#f23645, "RUN down (through a low)", group = grpTch, display = display.none)
 
+grpF       = "Fresh liquidity only (high-probability absorb)"
+freshOn    = input.bool(true, "Show only FRESH Solid / Strong liquidity", group = grpF, tooltip = "Hides every level that is not worth waiting for: already partly eaten, already grabbed, decayed, or too far from price to be reached. Hidden levels are still tracked and come back when they qualify (e.g. price moves closer).", display = display.none)
+maxAbsPct  = input.float(0.0, "Max already absorbed (%)", 0.0, 99.0, 5.0, group = grpF, tooltip = "0 = untouched only: no wick has entered the stop band yet, so all the resting stops are still there.", display = display.none)
+noGrabbed  = input.bool(true, "Hide levels already grabbed / swept", group = grpF, tooltip = "Once a GRAB or a close past the level happened, part of the stops are gone: no longer fresh.", display = display.none)
+reachAtr   = input.float(1.5, "Only within (× daily ATR) of price", 0.1, 10.0, 0.1, group = grpF, tooltip = "Liquidity price can realistically reach today. 1.5 = within one and a half average daily ranges.", display = display.none)
+heatMaxAgeHL = input.float(1.0, "HTF swings: max age (× half-life)", 0.1, 10.0, 0.1, group = grpF, tooltip = "1 = the level has lost less than half its strength to time decay. Lower = fresher only.", display = display.none)
+eqMaxAgeH  = input.float(72.0, "EQH / EQL: newest touch no older than (hours)", 1.0, 2000.0, 1.0, group = grpF, display = display.none)
+
 // ─── Shared ─────────────────────────────────────────────────────
 chartSec   = timeframe.in_seconds()
 ms         = chartSec * 1000
@@ -442,6 +450,15 @@ array<float> kPrice = array.from(pdH, pdL, pwH, pwL, pmH, pmL, nyH, nyL, prH, pr
 array<int>   kTime  = array.from(pdT, pdT, pwT, pwT, pmT, pmT, nyT, nyT, prT, prT)
 array<bool>  kOn    = array.from(showD and chartSec <= 86400, showD and chartSec <= 86400, showW and chartSec <= 604800, showW and chartSec <= 604800, showM, showM, nyHOn, nyLOn, showPre and intraday, showPre and intraday)
 
+// Level within reach of price (× daily ATR)
+inReach(float p) =>
+    na(dATR) or math.abs(p - close) <= reachAtr * dATR
+
+// Fresh key level: untouched enough, not grabbed / closed past, in reach
+keyFresh(Key k) =>
+    float a = absorbedOf(k.side, k.price, k.w, k.deepest)
+    not k.taken and a * 100 <= maxAbsPct and not (noGrabbed and (k.grabbed or k.touchMask >= 4)) and inReach(k.price)
+
 bool keyTaken = false
 bool keyGrab  = false
 bool sigExit  = false
@@ -481,8 +498,14 @@ var array<box>   takenBoxes  = array.new<box>()
 colorFor(float inten) =>
     color.from_gradient(math.min(inten, hotAt), 0.0, hotAt, colLo, colHi)
 
+// Fresh HTF swing: Solid+ now (after decay), not decayed past the limit, untouched enough, not grabbed, in reach
+heatFresh(Level l) =>
+    float a   = absorbedOf(l.side, l.price, l.w, l.deepest)
+    float age = (time - l.x1) / 3600000.0
+    l.intensity >= weakBelow and age <= heatMaxAgeHL * halfLifeH and a * 100 <= maxAbsPct and not (noGrabbed and (l.grabbed or l.touchMask >= 4)) and inReach(l.price)
+
 isWeak(Level l) =>
-    hideWeak and l.intensity < weakBelow
+    (hideWeak and l.intensity < weakBelow) or (freshOn and not heatFresh(l))
 
 haloOf(color c) =>
     color.new(c, 100 - (100 - color.t(c)) * 0.3)
@@ -651,6 +674,7 @@ type EqLv
     string name
     int    x1
     int    touchMask = 0
+    int    lastT     = na
 
 var array<Sw>   swHi = array.new<Sw>()
 var array<Sw>   swLo = array.new<Sw>()
@@ -740,6 +764,7 @@ eqBuild(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns, ar
                     ps.push(side == 1 ? pr.get(idx.get(j)) : pr.get(idx.get(i)))
                     ns.push((side == 1 ? "EQH ×" : "EQL ×") + str.tostring(touches) + " (" + tfs + ") " + (strong ? "Strong" : "Solid"))
                     xs.push(ts.min())
+                    xs.push(ts.max())
             i := j + 1
     ps.size()
 
@@ -760,7 +785,7 @@ if showEq
             if e.side == side and math.abs(e.price - p) <= eqTolP
                 mask := e.touchMask
                 break
-        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(k), mask))
+        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(2 * k), mask, nX.get(2 * k + 1)))
     eqLvls := fresh
 
 var array<line>  eqLines = array.new<line>()
@@ -774,6 +799,8 @@ if barstate.islast
     eqLbls.clear()
     if showEq
         for e in eqLvls
+            if freshOn and (not inReach(e.price) or (noGrabbed and e.touchMask > 0) or (time - e.lastT) / 3600000.0 > eqMaxAgeH)
+                continue
             eqLines.push(line.new(e.x1, e.price, e.x1 + ms, e.price, xloc = xloc.bar_time, extend = extend.right, color = colEq, width = str.contains(e.name, "Strong") ? 3 : 2))
             eqLbls.push(label.new(time + (zoneLblOff + 2) * ms, e.price, e.name + " " + str.tostring(e.price, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = noCol, textcolor = colEq, size = lblSz, text_formatting = text.format_bold))
 
@@ -816,7 +843,14 @@ if barstate.islast
                     drawBand(bandBoxes, k.side, k.price, k.w, 1.0, k.x1, nz(k.takenT, time), leftKey)
                     if showZoneLbl
                         infoLabels.push(zoneText(nz(k.takenT, time), top, k.name + "  TAKEN  ·  Absorbed 100% | Left 0%"))
+            else if freshOn and not keyFresh(k)
+                // not fresh: hide line and label, keep tracking
+                k.ln.set_color(noCol)
+                k.lb.set_text("")
+                k.lb.set_color(noCol)
             else
+                k.ln.set_color(keyCol)
+                k.lb.set_color(lblBg)
                 float a = absorbedOf(k.side, k.price, k.w, k.deepest)
                 if bandsOn and (bandsAll or not na(k.deepest))
                     drawBand(bandBoxes, k.side, k.price, k.w, a, k.x1, labelX, leftKey)
