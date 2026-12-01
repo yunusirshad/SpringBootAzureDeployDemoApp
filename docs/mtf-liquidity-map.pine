@@ -9,6 +9,9 @@ indicator("MTF Liquidity Map + Absorption + Orders", "MTF Liq Abs", overlay = tr
 //           New York session H-L (9:30-16:00 ET) and New York
 //           premarket H-L (04:00-09:30 ET; needs extended hours on).
 // Only SOLID (2×+) and STRONG (3×+) liquidity is drawn.
+// Layer 3 · EQH / EQL (orange-red): equal highs / lows from the chart TF, 15m, 1H, 4H and
+//           Daily merged into ONE level when at (almost) the same price. 2 touches = Solid,
+//           3+ touches or found on 2+ timeframes = Strong. Gone once price trades through.
 // Touch labels (closed candles, once per type per level):
 //   GRAB  · wick past the level, the SAME candle closes back → stops grabbed, rejected
 //   SWEEP · a candle CLOSES past the level, then price COMES BACK (closes back on the
@@ -109,6 +112,16 @@ maxBoost  = input.int(4, "Max retests that boost strength", 0, 20, group = grpG,
 
 grpTch    = "Touch labels (GRAB / SWEEP / RUN)"
 showTouch = input.bool(true, "Label GRAB / SWEEP / RUN when liquidity is touched", group = grpTch, tooltip = "Closed candles only, once per type per level.\nGRAB: wick past the level, the same candle closes back (stops grabbed, rejected).\nSWEEP: a candle closes past the level, then price comes back within N candles (stops swept, failed break: reversal watch).\nRUN: closes past the level and holds there for N candles (liquidity run: continuation).", display = display.none)
+grpEq    = "EQH / EQL (equal highs / lows, all timeframes merged)"
+showEq   = input.bool(true, "Show EQH / EQL", group = grpEq, tooltip = "Swing highs / lows from the chart timeframe, 15m, 1H, 4H and Daily are pooled. Swings at (almost) the same price become ONE level, whatever timeframe they came from; the same swing seen on several timeframes counts as one touch. 2 touches = Solid; 3+ touches or 2+ timeframes = Strong. Removed once price trades through it.", display = display.none)
+eqLen    = input.int(3, "Chart-timeframe swing strength (bars each side)", 1, 10, group = grpEq, display = display.none)
+eqTol    = input.float(0.05, "Equal within (× daily ATR)", 0.005, 0.5, 0.005, group = grpEq, display = display.none)
+eqMin    = input.int(2, "Minimum touches (2 = Solid and up, 3 = Strong only)", 2, 6, group = grpEq, display = display.none)
+eq15     = input.bool(true, "Include 15m swings", group = grpEq, display = display.none)
+eqHTF    = input.bool(true, "Include 1H / 4H / Daily swings", group = grpEq, display = display.none)
+colEq    = input.color(#ff5d00, "EQH / EQL color", group = grpEq, display = display.none)
+touchEq  = input.bool(true, "GRAB / SWEEP / RUN labels on EQH / EQL", group = grpEq, display = display.none)
+
 runBars   = input.int(3, "SWEEP or RUN: candles to decide (N)", 1, 20, group = grpTch, tooltip = "After a candle closes past a level: back within N candles = SWEEP, still past it after N candles = RUN.", display = display.none)
 touchKeys = input.bool(true, "On key levels", group = grpTch, display = display.none)
 touchHeat = input.bool(true, "On visible heatmap levels (Solid / Strong)", group = grpTch, display = display.none)
@@ -536,6 +549,7 @@ pivData() =>
 [h1H, h1L, h1T, h1R] = request.security(syminfo.tickerid, "60",  pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 [h4H, h4L, h4T, h4R] = request.security(syminfo.tickerid, "240", pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 [d1H, d1L, d1T, d1R] = request.security(syminfo.tickerid, "D",   pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+[m15H, m15L, m15T, m15R] = request.security(syminfo.tickerid, "15", pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
 
 // Decay / absorb / take / grab / fade existing levels
 bool heatTaken = false
@@ -624,6 +638,147 @@ if useD1 and chartSec <= 86400
         addLevel(d1H, d1R * 3.0, 1, d1T)
     if not na(d1L)
         addLevel(d1L, d1R * 3.0, -1, d1T)
+
+// ════════════════════════════════════════════════════════════════
+// LAYER 3 · EQH / EQL (all timeframes merged)
+// ════════════════════════════════════════════════════════════════
+type Sw
+    float  p
+    int    t      // swing bar time
+    int    sec    // its timeframe in seconds
+    string tf
+
+type EqLv
+    float  price
+    int    side
+    string name
+    int    x1
+    int    touchMask = 0
+
+var array<Sw>   swHi = array.new<Sw>()
+var array<Sw>   swLo = array.new<Sw>()
+var array<EqLv> eqLvls = array.new<EqLv>()
+float eqPH = ta.pivothigh(high, eqLen, eqLen)
+float eqPL = ta.pivotlow(low, eqLen, eqLen)
+float eqTolP = eqTol * nz(dATR, ta.atr(14) * 5)
+
+// 1 · touch labels on the EQ levels as they stood before this bar
+if showEq and touchEq
+    for e in eqLvls
+        e.touchMask := touchMark(e.side, e.price, e.name, e.touchMask)
+
+// 2 · swings: drop the ones traded through, add new ones from every timeframe
+addSw(array<Sw> arr, float p, int t, int sec, string tf) =>
+    if not na(p)
+        arr.push(Sw.new(p, t, sec, tf))
+        if arr.size() > 100
+            arr.shift()
+    arr.size()
+
+if swHi.size() > 0
+    for i = swHi.size() - 1 to 0
+        if high > swHi.get(i).p
+            swHi.remove(i)
+if swLo.size() > 0
+    for i = swLo.size() - 1 to 0
+        if low < swLo.get(i).p
+            swLo.remove(i)
+string chartTfLbl = chartSec >= 86400 ? "D" : chartSec >= 3600 ? str.tostring(chartSec / 3600) + "H" : str.tostring(chartSec / 60) + "m"
+addSw(swHi, eqPH, time[eqLen], chartSec, chartTfLbl)
+addSw(swLo, eqPL, time[eqLen], chartSec, chartTfLbl)
+if eq15 and chartSec < 900
+    addSw(swHi, m15H, m15T, 900, "15m")
+    addSw(swLo, m15L, m15T, 900, "15m")
+if eqHTF
+    if chartSec < 3600
+        addSw(swHi, h1H, h1T, 3600, "1H")
+        addSw(swLo, h1L, h1T, 3600, "1H")
+    if chartSec < 14400
+        addSw(swHi, h4H, h4T, 14400, "4H")
+        addSw(swLo, h4L, h4T, 14400, "4H")
+    if chartSec < 86400
+        addSw(swHi, d1H, d1T, 86400, "D")
+        addSw(swLo, d1L, d1T, 86400, "D")
+
+// 3 · merge swings within tol into one level; touches = distinct swings
+eqBuild(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns, array<int> xs) =>
+    int n = sw.size()
+    if n >= 2
+        array<float> pr = array.new<float>()
+        for x in sw
+            pr.push(x.p)
+        array<int> idx = pr.sort_indices(order.ascending)
+        int i = 0
+        while i < n
+            int j = i
+            while j + 1 < n and pr.get(idx.get(j + 1)) - pr.get(idx.get(i)) <= tol
+                j += 1
+            if j > i
+                array<int> ts = array.new<int>()
+                array<int> sc = array.new<int>()
+                string tfs = ""
+                int    nTf = 0
+                for k = i to j
+                    Sw x = sw.get(idx.get(k))
+                    ts.push(x.t)
+                    sc.push(x.sec)
+                    if not str.contains("+" + tfs + "+", "+" + x.tf + "+")
+                        tfs := tfs == "" ? x.tf : tfs + "+" + x.tf
+                        nTf += 1
+                array<int> ord = ts.sort_indices(order.ascending)
+                int touches = 0
+                int lastT   = na
+                int lastSec = 0
+                for o in ord
+                    int t0 = ts.get(o)
+                    int s0 = sc.get(o)
+                    if na(lastT) or t0 - lastT >= math.max(s0, lastSec) * 1000
+                        touches += 1
+                        lastT   := t0
+                        lastSec := s0
+                    else
+                        lastSec := math.max(lastSec, s0)
+                if touches >= eqMin
+                    bool strong = touches >= 3 or nTf >= 2
+                    ps.push(side == 1 ? pr.get(idx.get(j)) : pr.get(idx.get(i)))
+                    ns.push((side == 1 ? "EQH ×" : "EQL ×") + str.tostring(touches) + " (" + tfs + ") " + (strong ? "Strong" : "Solid"))
+                    xs.push(ts.min())
+            i := j + 1
+    ps.size()
+
+// 4 · keep the touch history of levels that are still there (same side, within tol)
+if showEq
+    array<float>  nP = array.new<float>()
+    array<string> nN = array.new<string>()
+    array<int>    nX = array.new<int>()
+    array<int>    nS = array.new<int>()
+    eqBuild(swHi, 1, eqTolP, nP, nN, nX)
+    int nHi = nP.size()
+    eqBuild(swLo, -1, eqTolP, nP, nN, nX)
+    array<EqLv> fresh = array.new<EqLv>()
+    for [k, p] in nP
+        int side = k < nHi ? 1 : -1
+        int mask = 0
+        for e in eqLvls
+            if e.side == side and math.abs(e.price - p) <= eqTolP
+                mask := e.touchMask
+                break
+        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(k), mask))
+    eqLvls := fresh
+
+var array<line>  eqLines = array.new<line>()
+var array<label> eqLbls  = array.new<label>()
+if barstate.islast
+    for x in eqLines
+        x.delete()
+    eqLines.clear()
+    for x in eqLbls
+        x.delete()
+    eqLbls.clear()
+    if showEq
+        for e in eqLvls
+            eqLines.push(line.new(e.x1, e.price, time, e.price, xloc = xloc.bar_time, extend = extend.right, color = colEq, width = str.contains(e.name, "Strong") ? 3 : 2))
+            eqLbls.push(label.new(time + (zoneLblOff + 2) * ms, e.price, e.name + " " + str.tostring(e.price, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = noCol, textcolor = colEq, size = lblSz, text_formatting = text.format_bold))
 
 // ─── SWEEP or RUN: decide the breaks being tracked ──────────────
 if barstate.isconfirmed and pends.size() > 0
