@@ -171,7 +171,10 @@ tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA, boo
     bool go = bar_index >= last_bar_index - 1      // only needed on the latest candles
     [eHp, eHn, eHm] = cluster(hP, hM, tol, true, go)
     [eLp, eLn, eLm] = cluster(lP, lM, tol, false, go)
-    [bT, bB, bM, bX, sT, sB, sM, sX, eHp, eHn, eHm, eLp, eLn, eLm]
+    // hand the lists out on the last bar only: request.security stores its result for EVERY bar, and 14 lists
+    // per bar from 4 timeframes is what runs out of memory. Everything that reads them runs on the last bar.
+    bool out = barstate.islast
+    [out ? bT : na, out ? bB : na, out ? bM : na, out ? bX : na, out ? sT : na, out ? sB : na, out ? sM : na, out ? sX : na, out ? eHp : na, out ? eHn : na, out ? eHm : na, out ? eLp : na, out ? eLn : na, out ? eLm : na]
 
 [b1T, b1B, b1M, b1X, s1T, s1B, s1M, s1X, h1P, h1N, h1M, l1P, l1N, l1M] = request.security(syminfo.tickerid, tf1, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)
 [b2T, b2B, b2M, b2X, s2T, s2B, s2M, s2X, h2P, h2N, h2M, l2P, l2N, l2M] = request.security(syminfo.tickerid, tf2, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)

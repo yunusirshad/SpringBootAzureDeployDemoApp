@@ -161,17 +161,16 @@ ubClip(float x) => math.max(-1.0, math.min(1.0, nz(x)))
 float ubAtr = ta.atr(14)
 int ubSec = timeframe.in_seconds()
 string ubLtf = ubSec <= 60 ? timeframe.period : ubSec <= 3600 ? "1" : ubSec <= 14400 ? "5" : "60"
-array<float> ubO = request.security_lower_tf(syminfo.tickerid, ubLtf, open)
-array<float> ubC = request.security_lower_tf(syminfo.tickerid, ubLtf, close)
-array<float> ubV = request.security_lower_tf(syminfo.tickerid, ubLtf, volume)
+// one light request: signed volume of each lower-timeframe candle (+ green, - red)
+array<float> ubSV = request.security_lower_tf(syminfo.tickerid, ubLtf, close > open ? nz(volume) : close < open ? -nz(volume) : 0.0)
 float ubHB = 0.0
 float ubHS = 0.0
-if not na(ubV)
-    for [i, v] in ubV
-        if ubC.get(i) > ubO.get(i)
-            ubHB += nz(v)
-        else if ubC.get(i) < ubO.get(i)
-            ubHS += nz(v)
+if not na(ubSV)
+    for v in ubSV
+        if v > 0
+            ubHB += v
+        else
+            ubHS -= v
 // live tick rule on the forming candle: volume traded on an up-tick = buying, on a down-tick = selling
 varip float ubTB = 0.0
 varip float ubTS = 0.0
