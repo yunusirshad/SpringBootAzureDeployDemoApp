@@ -53,7 +53,7 @@ tableSize  = input.string("Normal", "Table text size", options = ["Small", "Norm
 // ---- inputs: bull % / bear % at the POC -------------------------------------------------------------------------
 gUB        = "Bull % / Bear % at the POC (unbiased level)"
 ubShow     = input.bool(true, "Show Bull % above and Bear % below the main POC", group = gUB, display = display.none)
-ubX        = input.int(5, "Text: bars right of the candle (on the POC line)", minval = 1, maxval = 100, group = gUB, display = display.none)
+ubX        = input.int(35, "Text: bars right of the last candle (right end of the chart)", minval = 1, maxval = 300, group = gUB, display = display.none)
 ubSize     = input.string("Large", "Text size", options = ["Normal", "Large", "Huge"], group = gUB, display = display.none)
 ubBullCol  = input.color(#5d8f6e, "Bull text", group = gUB, display = display.none)
 ubBearCol  = input.color(#a3343f, "Bear text", group = gUB, display = display.none)
@@ -405,7 +405,8 @@ if barstate.islast
     // -- the main POC line: dark red, with "POC: price" at its right end --
     if vpShow and not na(mainPoc)
         int xL = fromChart ? bar_index - vN + 1 : left
-        vpDrawn.push(line.new(xL, mainPoc, xR, mainPoc, color = vpPocColor, width = vpThick))
+        // with Bull / Bear % on, the POC line runs on to the texts at the right end
+        vpDrawn.push(line.new(xL, mainPoc, ubShow ? math.max(xR, bar_index + ubX + 6) : xR, mainPoc, color = vpPocColor, width = vpThick))
         tags.push(label.new(xR, mainPoc, "POC: " + str.tostring(mainPoc, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small))
 
     // -- Bull % above / Bear % below the main POC (live) --
