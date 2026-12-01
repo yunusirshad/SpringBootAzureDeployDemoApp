@@ -1,5 +1,5 @@
 //@version=6
-indicator("MTF FVG Confluence + EQH/EQL", shorttitle = "FVG MTF", overlay = true, max_boxes_count = 60, max_lines_count = 40, max_labels_count = 60, max_bars_back = 2000)
+indicator("MTF FVG Confluence + EQH/EQL", shorttitle = "FVG MTF", overlay = true, max_boxes_count = 80, max_lines_count = 60, max_labels_count = 80, max_bars_back = 2000)
 // Fair value gaps from 4 timeframes, combined into ONE stronger FVG where they overlap.
 //   FVG       3-candle gap. Bullish: low > the high 2 candles back (gap = that high .. this low).
 //             Bearish: high < the low 2 candles back. Smaller than "Min FVG size" x ATR of its timeframe: ignored.
@@ -19,43 +19,62 @@ indicator("MTF FVG Confluence + EQH/EQL", shorttitle = "FVG MTF", overlay = true
 //             down. Uptrend: the lowest low since the last swing low is the STRONG LOW (protected) and the highest
 //             high since the last swing high the WEAK HIGH (liquidity likely to be taken). Downtrend: STRONG HIGH and
 //             WEAK LOW.
+//   PRO FILTERS
+//   1 · PREMIUM / DISCOUNT: the swing range = strong/weak high .. low above. Top half = PREMIUM (red), bottom
+//       half = DISCOUNT (green), split by the 50% EQUILIBRIUM line. Buy FVGs belong in DISCOUNT, sell FVGs in
+//       PREMIUM: each zone is tagged ✓ / ✗ (or the wrong-side ones are hidden).
+//   2 · THE 50% LINE (consequent encroachment): every zone shows its 50% line. RESPECTED = price reached the 50%
+//       and is holding on the right side of it (entry near 50%). DEAD = a candle body closes through the gap
+//       (default), or, strict mode, a body closes past its 50% line: the gap is removed.
+//   4 · HIGHER TIMEFRAME: overlapping gaps from several timeframes merge into one zone (×2..×4) — e.g. set
+//       Timeframe 1 to 5 to see a 5m FVG nested inside a 1H FVG.
+//   ★ STRONGEST = ×2 or more timeframes, on the right side of the 50% equilibrium, and its 50% respected.
 
 grpT = "Timeframes"
-tf1 = input.timeframe("15", "Timeframe 1", group = grpT)
-tf2 = input.timeframe("60", "Timeframe 2", group = grpT)
-tf3 = input.timeframe("240", "Timeframe 3", group = grpT)
-tf4 = input.timeframe("D", "Timeframe 4", group = grpT)
+tf1 = input.timeframe("15", "Timeframe 1", group = grpT, display = display.none)
+tf2 = input.timeframe("60", "Timeframe 2", group = grpT, display = display.none)
+tf3 = input.timeframe("240", "Timeframe 3", group = grpT, display = display.none)
+tf4 = input.timeframe("D", "Timeframe 4", group = grpT, display = display.none)
 
 grpF = "FVG"
-minAtr   = input.float(0.25, "Min FVG size (x ATR 14 of its timeframe)", minval = 0, step = 0.05, group = grpF)
-keepN    = input.int(12, "FVGs tracked per timeframe and side", minval = 3, maxval = 40, group = grpF)
-maxAge   = input.int(100, "Max age (candles of its own timeframe), then decayed", minval = 5, maxval = 1000, group = grpF)
-maxAbs   = input.float(80, "Max absorbed (%), then decayed", minval = 1, maxval = 100, group = grpF)
-minScore = input.int(2, "Min timeframes overlapping (strength)", minval = 1, maxval = 4, group = grpF)
-showN    = input.int(2, "Show the strongest N per side", minval = 1, maxval = 5, group = grpF)
-showFb   = input.bool(true, "No zone on a side? Show the best single-timeframe FVG (x1, faint)", group = grpF, tooltip = "When no zone of 2+ timeframes exists on a side, the best single gap is drawn faintly and labelled x1: highest timeframe first, then least absorbed, then nearest. Context only, weaker than x2+.")
+minAtr   = input.float(0.25, "Min FVG size (x ATR 14 of its timeframe)", minval = 0, step = 0.05, group = grpF, display = display.none)
+keepN    = input.int(12, "FVGs tracked per timeframe and side", minval = 3, maxval = 40, group = grpF, display = display.none)
+maxAge   = input.int(100, "Max age (candles of its own timeframe), then decayed", minval = 5, maxval = 1000, group = grpF, display = display.none)
+maxAbs   = input.float(80, "Max absorbed (%), then decayed", minval = 1, maxval = 100, group = grpF, display = display.none)
+minScore = input.int(2, "Min timeframes overlapping (strength)", minval = 1, maxval = 4, group = grpF, display = display.none)
+showN    = input.int(2, "Show the strongest N per side", minval = 1, maxval = 5, group = grpF, display = display.none)
+ceStrict = input.bool(false, "Strict DEAD: a body closing past the FVG's 50% line kills it", group = grpF, tooltip = "Off: an FVG dies when a candle closes through the whole gap (or price fills it). On: it already dies when a candle body closes past its 50% line (consequent encroachment), the stricter pro rule.", display = display.none)
+showFb   = input.bool(true, "No zone on a side? Show the best single-timeframe FVG (x1, faint)", group = grpF, tooltip = "When no zone of 2+ timeframes exists on a side, the best single gap is drawn faintly and labelled x1: highest timeframe first, then least absorbed, then nearest. Context only, weaker than x2+.", display = display.none)
+
+grpP = "Pro filters: premium / discount + 50% line"
+showPD   = input.bool(true, "Shade PREMIUM / DISCOUNT of the swing range", group = grpP, tooltip = "The range is the strong / weak high and low (Structure timeframe below). Needs 'Show strong / weak high & low' structure, which is computed even if its lines are hidden.", display = display.none)
+pdMode   = input.string("Tag ✓ / ✗", "FVG on the wrong side of 50%", ["Tag ✓ / ✗", "Hide it"], group = grpP, tooltip = "Buy FVGs belong in DISCOUNT (below 50%), sell FVGs in PREMIUM (above 50%).", display = display.none)
+showCE   = input.bool(true, "Show each zone's 50% line", group = grpP, display = display.none)
+colPrem  = input.color(color.new(#f23645, 0), "Premium", group = grpP, display = display.none)
+colDisc  = input.color(color.new(#089981, 0), "Discount", group = grpP, display = display.none)
+colCE    = input.color(color.new(#f7c948, 0), "50% lines", group = grpP, display = display.none)
 
 grpE = "EQH / EQL"
-showEq   = input.bool(true, "Show EQH / EQL", group = grpE)
-pivLen   = input.int(3, "Swing strength (bars each side)", minval = 1, maxval = 10, group = grpE)
-eqTol    = input.float(0.1, "Equal within (x ATR 14 of its timeframe)", minval = 0.01, step = 0.01, group = grpE)
-minTouch = input.int(3, "Min touches (or found on 2+ timeframes)", minval = 2, maxval = 6, group = grpE)
-showEqN  = input.int(2, "Show the strongest N per side", minval = 1, maxval = 5, group = grpE)
+showEq   = input.bool(true, "Show EQH / EQL", group = grpE, display = display.none)
+pivLen   = input.int(3, "Swing strength (bars each side)", minval = 1, maxval = 10, group = grpE, display = display.none)
+eqTol    = input.float(0.1, "Equal within (x ATR 14 of its timeframe)", minval = 0.01, step = 0.01, group = grpE, display = display.none)
+minTouch = input.int(3, "Min touches (or found on 2+ timeframes)", minval = 2, maxval = 6, group = grpE, display = display.none)
+showEqN  = input.int(2, "Show the strongest N per side", minval = 1, maxval = 5, group = grpE, display = display.none)
 
 grpH = "Strong / weak high & low"
-showHL   = input.bool(true, "Show strong / weak high & low", group = grpH)
-hlTf     = input.timeframe("", "Structure timeframe (empty = the chart's)", group = grpH)
-hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group = grpH, tooltip = "A swing high is a bar higher than the next N bars (LuxAlgo's swing structure uses 50).")
-showWeak = input.bool(true, "Also show the weak high / low", group = grpH)
+showHL   = input.bool(true, "Show strong / weak high & low", group = grpH, display = display.none)
+hlTf     = input.timeframe("", "Structure timeframe (empty = the chart's)", group = grpH, display = display.none)
+hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group = grpH, tooltip = "A swing high is a bar higher than the next N bars (LuxAlgo's swing structure uses 50).", display = display.none)
+showWeak = input.bool(true, "Also show the weak high / low", group = grpH, display = display.none)
 
 grpS = "Style"
-colBull = input.color(color.new(#00bcd4, 0), "Bullish FVG", group = grpS)
-colBear = input.color(color.new(#f23645, 0), "Bearish FVG", group = grpS)
-colEqh  = input.color(color.new(#ff9800, 0), "EQH", group = grpS)
-colEql  = input.color(color.new(#2962ff, 0), "EQL", group = grpS)
-lblBg   = input.color(color.new(#0b0e14, 0), "Label background", group = grpS)
-colWeak = input.color(color.new(#787b86, 0), "Weak high / low", group = grpS)
-extendR = input.bool(true, "Extend right", group = grpS)
+colBull = input.color(color.new(#00bcd4, 0), "Bullish FVG", group = grpS, display = display.none)
+colBear = input.color(color.new(#f23645, 0), "Bearish FVG", group = grpS, display = display.none)
+colEqh  = input.color(color.new(#ff9800, 0), "EQH", group = grpS, display = display.none)
+colEql  = input.color(color.new(#2962ff, 0), "EQL", group = grpS, display = display.none)
+lblBg   = input.color(color.new(#0b0e14, 0), "Label background", group = grpS, display = display.none)
+colWeak = input.color(color.new(#787b86, 0), "Weak high / low", group = grpS, display = display.none)
+extendR = input.bool(true, "Extend right", group = grpS, display = display.none)
 
 tfName(string tf) => tf == "D" or tf == "1D" ? "D" : tf == "W" or tf == "1W" ? "W" : tf == "M" or tf == "1M" ? "M" : timeframe.in_seconds(tf) >= 3600 ? str.tostring(timeframe.in_seconds(tf) / 3600) + "H" : str.tostring(timeframe.in_seconds(tf) / 60) + "m"
 
@@ -84,7 +103,7 @@ cluster(array<float> P, array<int> M, float tol, bool isHigh, bool go) =>
 
 // ───── Per-timeframe engine (runs on each timeframe through request.security) ─────
 // FVGs: top, bottom, time formed, deepest fill since (low for bullish, high for bearish), age in candles
-tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA) =>
+tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA, bool strict) =>
     var array<float> bT = array.new<float>()
     var array<float> bB = array.new<float>()
     var array<int>   bM = array.new<int>()
@@ -111,7 +130,7 @@ tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA) =>
                 bA.set(i, bA.get(i) + 1)
             float g = bT.get(i) - bB.get(i)
             float absd = g > 0 ? (bT.get(i) - bX.get(i)) / g * 100 : 100
-            if low <= bB.get(i) or close < bB.get(i) or bA.get(i) > ageMax or absd > absMax
+            if low <= bB.get(i) or close < (strict ? (bT.get(i) + bB.get(i)) / 2 : bB.get(i)) or bA.get(i) > ageMax or absd > absMax
                 bT.remove(i), bB.remove(i), bM.remove(i), bX.remove(i), bA.remove(i)
     if sT.size() > 0
         for i = sT.size() - 1 to 0
@@ -120,7 +139,7 @@ tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA) =>
                 sA.set(i, sA.get(i) + 1)
             float g = sT.get(i) - sB.get(i)
             float absd = g > 0 ? (sX.get(i) - sB.get(i)) / g * 100 : 100
-            if high >= sT.get(i) or close > sT.get(i) or sA.get(i) > ageMax or absd > absMax
+            if high >= sT.get(i) or close > (strict ? (sT.get(i) + sB.get(i)) / 2 : sT.get(i)) or sA.get(i) > ageMax or absd > absMax
                 sT.remove(i), sB.remove(i), sM.remove(i), sX.remove(i), sA.remove(i)
     // new gaps, on closed candles only
     if barstate.isconfirmed and not na(atr)
@@ -154,10 +173,10 @@ tfData(float minA, int keep, int ageMax, float absMax, int pLen, float tolA) =>
     [eLp, eLn, eLm] = cluster(lP, lM, tol, false, go)
     [bT, bB, bM, bX, sT, sB, sM, sX, eHp, eHn, eHm, eLp, eLn, eLm]
 
-[b1T, b1B, b1M, b1X, s1T, s1B, s1M, s1X, h1P, h1N, h1M, l1P, l1N, l1M] = request.security(syminfo.tickerid, tf1, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol), lookahead = barmerge.lookahead_off)
-[b2T, b2B, b2M, b2X, s2T, s2B, s2M, s2X, h2P, h2N, h2M, l2P, l2N, l2M] = request.security(syminfo.tickerid, tf2, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol), lookahead = barmerge.lookahead_off)
-[b3T, b3B, b3M, b3X, s3T, s3B, s3M, s3X, h3P, h3N, h3M, l3P, l3N, l3M] = request.security(syminfo.tickerid, tf3, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol), lookahead = barmerge.lookahead_off)
-[b4T, b4B, b4M, b4X, s4T, s4B, s4M, s4X, h4P, h4N, h4M, l4P, l4N, l4M] = request.security(syminfo.tickerid, tf4, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol), lookahead = barmerge.lookahead_off)
+[b1T, b1B, b1M, b1X, s1T, s1B, s1M, s1X, h1P, h1N, h1M, l1P, l1N, l1M] = request.security(syminfo.tickerid, tf1, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)
+[b2T, b2B, b2M, b2X, s2T, s2B, s2M, s2X, h2P, h2N, h2M, l2P, l2N, l2M] = request.security(syminfo.tickerid, tf2, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)
+[b3T, b3B, b3M, b3X, s3T, s3B, s3M, s3X, h3P, h3N, h3M, l3P, l3N, l3M] = request.security(syminfo.tickerid, tf3, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)
+[b4T, b4B, b4M, b4X, s4T, s4B, s4M, s4X, h4P, h4N, h4M, l4P, l4N, l4M] = request.security(syminfo.tickerid, tf4, tfData(minAtr, keepN, maxAge, maxAbs, pivLen, eqTol, ceStrict), lookahead = barmerge.lookahead_off)
 
 // ───── Swing structure: strong / weak high & low (same method as LuxAlgo SMC) ─────
 // Swing high = the bar len bars ago is higher than the len bars after it (a new down leg starts); swing low mirrored.
@@ -266,12 +285,27 @@ buildZones(array<float> gT, array<float> gB, array<int> gF, int need) =>
 
 f(float v) => str.tostring(v, format.mintick)
 
+// "  ·  ✓ in DISCOUNT" / "  ·  ✗ in PREMIUM"
+pdTag(bool bull, float mid, float eq) =>
+    na(eq) ? "" : bull ? (mid < eq ? "  ·  ✓ in DISCOUNT" : "  ·  ✗ in PREMIUM (not a buy zone)") : (mid > eq ? "  ·  ✓ in PREMIUM" : "  ·  ✗ in DISCOUNT (not a sell zone)")
+
+// 50% line status
+ceTag(bool bull, float ce, float absPct) =>
+    bool reached = absPct >= 50
+    bool holds   = bull ? close > ce : close < ce
+    "50% " + f(ce) + "  ·  " + (reached and holds ? "RESPECTED ✓ (held the 50%)" : reached ? "past the 50%: weakening, a body close through = DEAD" : absPct > 0 ? "tapped " + str.tostring(absPct, "#") + "%: entry near the 50%" : "untouched: entry near the 50%")
+
 var array<box>   bxs = array.new<box>()
 var array<line>  lns = array.new<line>()
 var array<label> lbs = array.new<label>()
 
 // draw the strongest zones of one side
-drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<float> gX, bool bull, color col) =>
+// premium / discount check of a price against the 50% equilibrium: true = right side for this direction
+pdOk(bool bull, float mid, float eq) =>
+    na(eq) ? true : bull ? mid < eq : mid > eq
+
+drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<float> gX, bool bull, color col, float pdEq) =>
+    bool hideWrong = pdMode == "Hide it" and not na(pdEq)
     [zLo, zHi, zCLo, zCHi, zSc] = buildZones(gT, gB, gF, math.min(minScore, 2))
     int nz_ = zLo.size()
     zWho = array.new<string>()
@@ -305,7 +339,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
     for r = 0 to showN - 1
         int best = -1
         for z = 0 to nz_ - 1
-            if nz_ > 0 and not chosen.includes(z) and zSc.get(z) >= minScore and zAbs.get(z) <= maxAbs
+            if nz_ > 0 and not chosen.includes(z) and zSc.get(z) >= minScore and zAbs.get(z) <= maxAbs and (not hideWrong or pdOk(bull, (zLo.get(z) + zHi.get(z)) / 2, pdEq))
                 float d = math.abs(close - (zLo.get(z) + zHi.get(z)) / 2)
                 bool better = best < 0
                 if not better
@@ -325,7 +359,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
             float g = gT.get(j) - gB.get(j)
             float aj = g > 0 ? (bull ? gT.get(j) - gX.get(j) : gX.get(j) - gB.get(j)) / g * 100 : 100
             aj := math.max(0, math.min(100, aj))
-            if aj <= maxAbs
+            if aj <= maxAbs and (not hideWrong or pdOk(bull, (gT.get(j) + gB.get(j)) / 2, pdEq))
                 float d = math.abs(close - (gT.get(j) + gB.get(j)) / 2)
                 bool better = fb < 0
                 if not better
@@ -339,7 +373,10 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
             fbHi := gT.get(fb)
             bxs.push(box.new(gM.get(fb), fbHi, time, fbLo, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none,
                  bgcolor = color.new(col, 90), border_color = color.new(col, 40), border_style = line.style_dotted))
-            string fbTxt = (bull ? "BULL FVG ×1  " : "BEAR FVG ×1  ") + names.get(gF.get(fb)) + "  (no confluence)\n" + f(fbLo) + " – " + f(fbHi) + "  ·  absorbed " + str.tostring(fbAbs, "#") + "%"
+            float fbCE = (fbLo + fbHi) / 2
+            string fbTxt = (bull ? "BULL FVG ×1  " : "BEAR FVG ×1  ") + names.get(gF.get(fb)) + "  (no confluence)\n" + f(fbLo) + " – " + f(fbHi) + "  ·  absorbed " + str.tostring(fbAbs, "#") + "%" + pdTag(bull, fbCE, pdEq) + "\n" + ceTag(bull, fbCE, fbAbs)
+            if showCE
+                lns.push(line.new(gM.get(fb), fbCE, time, fbCE, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = color.new(colCE, 40), style = line.style_dotted, width = 1))
             lbs.push(label.new(time, (fbLo + fbHi) / 2, fbTxt, xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = color.new(col, 30), size = size.small, text_formatting = text.format_bold))
     for c in chosen
@@ -348,7 +385,12 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
              bgcolor = color.new(col, 85), border_color = color.new(col, 100)))
         bxs.push(box.new(left, zCHi.get(c), time, zCLo.get(c), xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none,
              bgcolor = color.new(col, math.max(40, 85 - 12 * zSc.get(c))), border_color = col, border_style = line.style_dashed))
-        string txt = (bull ? "BULL FVG ×" : "BEAR FVG ×") + str.tostring(zSc.get(c)) + "  " + zWho.get(c) + "\n" + f(zLo.get(c)) + " – " + f(zHi.get(c)) + "  ·  absorbed " + str.tostring(zAbs.get(c), "#") + "%"
+        float ce = (zLo.get(c) + zHi.get(c)) / 2
+        bool respected = zAbs.get(c) >= 50 and (bull ? close > ce : close < ce)
+        bool strongest = zSc.get(c) >= 2 and not na(pdEq) and pdOk(bull, ce, pdEq) and respected
+        if showCE
+            lns.push(line.new(left, ce, time, ce, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = colCE, style = line.style_dashed, width = 1))
+        string txt = (strongest ? "★ STRONGEST · " : "") + (bull ? "BULL FVG ×" : "BEAR FVG ×") + str.tostring(zSc.get(c)) + "  " + zWho.get(c) + "\n" + f(zLo.get(c)) + " – " + f(zHi.get(c)) + "  ·  absorbed " + str.tostring(zAbs.get(c), "#") + "%" + pdTag(bull, ce, pdEq) + "\n" + ceTag(bull, ce, zAbs.get(c))
         lbs.push(label.new(time, (zLo.get(c) + zHi.get(c)) / 2, txt, xloc = xloc.bar_time, style = label.style_label_left,
              color = lblBg, textcolor = col, size = size.normal, text_formatting = text.format_bold))
     [chosen.size() > 0 ? zAbs.get(chosen.get(0)) : na, fbLo, fbHi]
@@ -436,8 +478,16 @@ if barstate.islast
     addAll(gsT, gsB, gsF, gsM, gsX, s2T, s2B, s2M, s2X, 1)
     addAll(gsT, gsB, gsF, gsM, gsX, s3T, s3B, s3M, s3X, 2)
     addAll(gsT, gsB, gsF, gsM, gsX, s4T, s4B, s4M, s4X, 3)
-    [aB, lB, hB] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull)
-    [aS, lS, hS] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear)
+    // swing range for premium / discount: strong / weak high .. low of the structure
+    float pdEq = not na(hlTop) and not na(hlBot) and hlTop > hlBot ? (hlTop + hlBot) / 2 : na
+    if showPD and not na(pdEq)
+        int pdL = math.min(nz(hlTopT, time), nz(hlBotT, time))
+        bxs.push(box.new(pdL, hlTop, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colPrem, 92), border_color = color.new(colPrem, 100), text = "PREMIUM", text_color = color.new(colPrem, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_top, text_formatting = text.format_bold))
+        bxs.push(box.new(pdL, pdEq, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colDisc, 92), border_color = color.new(colDisc, 100), text = "DISCOUNT", text_color = color.new(colDisc, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_bottom, text_formatting = text.format_bold))
+        lns.push(line.new(pdL, pdEq, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = colCE, width = 2, style = line.style_dashed))
+        lbs.push(label.new(time, pdEq, "50% EQUILIBRIUM  " + f(pdEq) + (close > pdEq ? "  ·  price in PREMIUM" : "  ·  price in DISCOUNT"), xloc = xloc.bar_time, style = label.style_label_left, color = lblBg, textcolor = colCE, size = size.small, text_formatting = text.format_bold))
+    [aB, lB, hB] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull, pdEq)
+    [aS, lS, hS] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear, pdEq)
     topBullAbs := aB, bullFbLo := lB, bullFbHi := hB
     topBearAbs := aS, bearFbLo := lS, bearFbHi := hS
 
