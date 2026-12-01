@@ -1,0 +1,463 @@
+//@version=6
+// Purple Zones + Volume Profile
+//
+// 1) Purple Zones: five volume profiles built only from completed data, yesterday, the last 5 days and the last
+//    20 days (5-minute candles), 3 months and 1 year (daily candles). Each profile's zone is the band around its POC
+//    holding 20% of its volume. The ONE purple zone drawn is where the most timeframes agree (ties: nearest the
+//    price), and only if at least "Minimum timeframes" agree.
+// 2) POC: one dark red line labelled "POC: price", from the source picked in the settings (default: the middle of
+//    the purple zone core, i.e. all timeframes combined), plus each timeframe's POC as a dotted line. The chart
+//    profile is built from the last N bars of the chart's timeframe. Optionally, the chart profile's own 20% zone counts as a sixth timeframe ("chart") in the vote.
+// Every candle's volume is spread evenly across the price rows its high-low range covers (no volume counts as 1).
+// Purple zones are levels where price tends to trade and react (support / resistance), not targets price must reach.
+// 3) Bull % / Bear % (Unbiased Level): the main POC is the balance level where the most volume traded. Bull % is
+//    written above it and Bear % below it, recalculated on every tick as the candle moves. Bull % = equal-weight
+//    average of independent votes (-1 bear .. +1 bull): price vs the POC (side and distance in ATR), buy vs sell
+//    volume inside the candle (live tick rule on the forming candle, lower-timeframe candles in history), where the
+//    price sits in the candle, fast vs slow average, and RSI vs 50. Bear % = 100 - Bull %. A read of the moment,
+//    not a prediction.
+indicator("Purple Zones + Volume Profile", shorttitle = "PZ + VP", overlay = true, max_boxes_count = 10, max_labels_count = 10, max_lines_count = 500, max_bars_back = 5000)
+
+// ---- inputs: purple zones ----------------------------------------------------------------------------------------
+gPZ        = "Purple zones"
+share      = input.float(20, "Zone = % of a profile's volume around its POC", minval = 5, maxval = 60, step = 5, group = gPZ, display = display.none) / 100
+nBins      = input.int(120, "Price bins per profile", minval = 40, maxval = 300, group = gPZ, display = display.none)
+useIntra   = input.bool(true, "Use 5-minute profiles (yesterday, 5 days, 20 days)", group = gPZ, display = display.none)
+minScore   = input.int(3, "Minimum timeframes that must agree (strength)", minval = 2, maxval = 6, group = gPZ, display = display.none)
+drawBack   = input.int(150, "Draw zones back this many bars", minval = 20, maxval = 1000, group = gPZ, display = display.none)
+zoneColor  = input.color(color.new(#6d28d9, 0), "Purple", group = gPZ, display = display.none)
+
+// ---- inputs: volume profile (chart) ------------------------------------------------------------------------------
+gVP        = "Volume profile (chart timeframe)"
+vpShow     = input.bool(true, "Show the main POC line", group = gVP, display = display.none)
+pocSrc     = input.string("Combined (purple zone core)", "Main POC from", options = ["Combined (purple zone core)", "Chart (lookback bars)", "Yesterday", "5 days", "20 days", "3 months", "1 year"], group = gVP, display = display.none, tooltip = "Combined = the middle of the purple zone's core, where the most timeframes overlap (falls back to the chart POC when there is no purple zone). The other choices give the same line on every chart timeframe, except Chart.")
+showTfPoc  = input.bool(true, "Also show each timeframe's POC (dotted)", group = gVP, display = display.none)
+tfPocColor = input.color(color.new(#dc2626, 0), "Timeframe POC color", group = gVP, display = display.none)
+vpConfl    = input.bool(false, "Count the chart profile as a timeframe in the purple-zone vote", group = gVP, display = display.none)
+vpLook     = input.int(200, "Lookback bars", minval = 10, maxval = 3000, group = gVP, display = display.none)
+vpRows     = input.int(100, "Rows", minval = 10, maxval = 300, group = gVP, display = display.none)
+vpType     = input.string("Both", "Volume type", options = ["Both", "Bullish", "Bearish"], group = gVP, display = display.none)
+vpOffset   = input.int(10, "POC line extends this many bars to the right", minval = 0, maxval = 300, group = gVP, display = display.none)
+vpThick    = input.int(2, "POC line thickness", minval = 1, maxval = 10, group = gVP, display = display.none)
+vpVA       = input.int(70, "Value area % (table only)", minval = 5, maxval = 95, group = gVP, display = display.none)
+vpPocColor = input.color(#8b0000, "POC color", group = gVP, display = display.none)
+
+// ---- inputs: table -----------------------------------------------------------------------------------------------
+gT         = "Table"
+showTable  = input.bool(true, "Show the table", group = gT, display = display.none)
+tablePos   = input.string("Top right", "Table position", options = ["Top right", "Bottom right", "Top left", "Bottom left"], group = gT, display = display.none)
+tableBg    = input.color(color.new(#1e1b2e, 0), "Table background", group = gT, display = display.none)
+tableText  = input.color(color.white, "Table text", group = gT, display = display.none)
+tableSize  = input.string("Normal", "Table text size", options = ["Small", "Normal", "Large"], group = gT, display = display.none)
+
+// ---- inputs: bull % / bear % at the POC -------------------------------------------------------------------------
+gUB        = "Bull % / Bear % at the POC (unbiased level)"
+ubShow     = input.bool(true, "Show Bull % above and Bear % below the main POC", group = gUB, display = display.none)
+ubX        = input.int(5, "Text: bars right of the candle (on the POC line)", minval = 1, maxval = 100, group = gUB, display = display.none)
+ubSize     = input.string("Large", "Text size", options = ["Normal", "Large", "Huge"], group = gUB, display = display.none)
+ubBullCol  = input.color(#5d8f6e, "Bull text", group = gUB, display = display.none)
+ubBearCol  = input.color(#a3343f, "Bear text", group = gUB, display = display.none)
+ubWLevel   = input.float(1.0, "Vote weight: price vs the POC", minval = 0, maxval = 5, step = 0.25, group = gUB, display = display.none)
+ubWFlow    = input.float(1.0, "Vote weight: buy vs sell volume in the candle", minval = 0, maxval = 5, step = 0.25, group = gUB, display = display.none)
+ubWCandle  = input.float(1.0, "Vote weight: close position in the candle", minval = 0, maxval = 5, step = 0.25, group = gUB, display = display.none)
+ubWMom     = input.float(1.0, "Vote weight: fast vs slow average (9 / 21)", minval = 0, maxval = 5, step = 0.25, group = gUB, display = display.none)
+ubWRsi     = input.float(1.0, "Vote weight: RSI 14 vs 50", minval = 0, maxval = 5, step = 0.25, group = gUB, display = display.none)
+ubAlert    = input.int(70, "Alert when Bull % or Bear % reaches", minval = 51, maxval = 99, group = gUB, display = display.none)
+
+// ---- grow a band out from the POC, always toward the heavier neighbour, until it holds `target` volume -----------
+grow(array<float> vols, int p, float target) =>
+    int nb = vols.size()
+    int a = p
+    int z = p
+    float sum = vols.get(p)
+    while sum < target and (a > 0 or z < nb - 1)
+        float left = a > 0 ? vols.get(a - 1) : -1.0
+        float right = z < nb - 1 ? vols.get(z + 1) : -1.0
+        if right >= left
+            z += 1
+            sum += vols.get(z)
+        else
+            a -= 1
+            sum += vols.get(a)
+    [a, z]
+
+// ---- the profile of `n` bars starting `off` bars back, in the current (requested) timeframe --------------------
+profile(int off, int n) =>
+    float poc = na
+    float zlo = na
+    float zhi = na
+    if n >= 3 and not na(low[off + n - 1])
+        float lo = low[off]
+        float hi = high[off]
+        for i = off to off + n - 1
+            lo := math.min(lo, low[i])
+            hi := math.max(hi, high[i])
+        if hi > lo
+            float step = (hi - lo) / nBins
+            vols = array.new<float>(nBins, 0.0)
+            float total = 0.0
+            for i = off to off + n - 1
+                float v = nz(volume[i]) > 0 ? volume[i] : 1.0
+                int a = math.max(0, math.min(nBins - 1, int(math.floor((low[i] - lo) / step))))
+                int z = math.max(a, math.min(nBins - 1, int(math.floor((high[i] - lo) / step))))
+                float each = v / (z - a + 1)
+                for k = a to z
+                    vols.set(k, vols.get(k) + each)
+                total += v
+            int p = vols.indexof(vols.max())
+            [a2, z2] = grow(vols, p, total * share)
+            poc := lo + (p + 0.5) * step
+            zlo := lo + a2 * step
+            zhi := lo + (z2 + 1) * step
+    [poc, zlo, zhi]
+
+// daily profiles: 3 months and 1 year. Today's daily bar is skipped while it is still forming.
+dailyProfiles() =>
+    float p2 = na, float l2 = na, float h2 = na
+    float p3 = na, float l3 = na, float h3 = na
+    // On an intraday chart the daily request never reports its last bar as "last", so the profiles are built on the
+    // daily bars of the last 7 days as well (a few bars only, so it stays fast)
+    if barstate.islast or timenow - time < 7 * 86400000
+        int off = time_close < timenow ? 0 : 1
+        [d, e, f] = profile(off, 63)
+        [g, h, k] = profile(off, 252)
+        p2 := d, l2 := e, h2 := f
+        p3 := g, l3 := h, h3 := k
+    [p2, l2, h2, p3, l3, h3]
+
+// 5-minute profiles: yesterday, 5 days and 20 days. Today's bars are skipped while the session is still trading;
+// once the session is over (no new 5-minute bar for 15 minutes) the latest session counts as "yesterday".
+intradayProfiles() =>
+    var starts = array.new<int>()
+    if bar_index == 0 or time_tradingday != time_tradingday[1]
+        starts.push(bar_index)
+        if starts.size() > 40
+            starts.shift()
+    float p1 = na, float l1 = na, float h1 = na
+    float p2 = na, float l2 = na, float h2 = na
+    float p3 = na, float l3 = na, float h3 = na
+    int n = starts.size()
+    if barstate.islast and n >= 2
+        bool sessionOver = timenow - time > 15 * 60 * 1000
+        int endStart = sessionOver ? bar_index + 1 : starts.get(n - 1)   // the first bar NOT used
+        int k0 = sessionOver ? n : n - 1                                 // sessions before endStart
+        int off = bar_index - endStart + 1
+        if k0 >= 1
+            [a, b, c] = profile(off, endStart - starts.get(k0 - 1))
+            p1 := a, l1 := b, h1 := c
+        if k0 >= 5
+            [d, e, f] = profile(off, endStart - starts.get(k0 - 5))
+            p2 := d, l2 := e, h2 := f
+        if k0 >= 20
+            [g, h, k] = profile(off, endStart - starts.get(k0 - 20))
+            p3 := g, l3 := h, h3 := k
+    [p1, l1, h1, p2, l2, h2, p3, l3, h3]
+
+[dP63, dL63, dH63, dP252, dL252, dH252] = request.security(syminfo.tickerid, "D", dailyProfiles(), lookahead = barmerge.lookahead_off)
+[iPy, iLy, iHy, iP5, iL5, iH5, iP20, iL20, iH20] = request.security(syminfo.tickerid, "5", intradayProfiles(), lookahead = barmerge.lookahead_off)
+
+// ---- bull % / bear % votes (every bar; the POC vote is added on the last bar) -----------------------------------
+ubClip(float x) => math.max(-1.0, math.min(1.0, nz(x)))
+float ubAtr = ta.atr(14)
+int ubSec = timeframe.in_seconds()
+string ubLtf = ubSec <= 60 ? timeframe.period : ubSec <= 3600 ? "1" : ubSec <= 14400 ? "5" : "60"
+array<float> ubO = request.security_lower_tf(syminfo.tickerid, ubLtf, open)
+array<float> ubC = request.security_lower_tf(syminfo.tickerid, ubLtf, close)
+array<float> ubV = request.security_lower_tf(syminfo.tickerid, ubLtf, volume)
+float ubHB = 0.0
+float ubHS = 0.0
+if not na(ubV)
+    for [i, v] in ubV
+        if ubC.get(i) > ubO.get(i)
+            ubHB += nz(v)
+        else if ubC.get(i) < ubO.get(i)
+            ubHS += nz(v)
+// live tick rule on the forming candle: volume traded on an up-tick = buying, on a down-tick = selling
+varip float ubTB = 0.0
+varip float ubTS = 0.0
+varip float ubLastV = 0.0
+varip float ubLastP = na
+varip int   ubLastD = 0
+varip int   ubLastBar = -1
+if barstate.isrealtime
+    if bar_index != ubLastBar
+        ubTB := 0.0
+        ubTS := 0.0
+        ubLastV := 0.0
+        ubLastBar := bar_index
+    float dv = nz(volume) - ubLastV
+    if dv > 0
+        float ref = nz(ubLastP, open)
+        int dir = close > ref ? 1 : close < ref ? -1 : ubLastD
+        if dir == 1
+            ubTB += dv
+        else if dir == -1
+            ubTS += dv
+        else
+            ubTB += dv / 2
+            ubTS += dv / 2
+        ubLastD := dir
+    ubLastV := nz(volume)
+    ubLastP := close
+bool  ubLive = barstate.isrealtime and ubTB + ubTS > 0
+float ubB = ubLive ? ubTB : ubHB
+float ubS = ubLive ? ubTS : ubHS
+float ubVFlow   = ubB + ubS > 0 ? (ubB - ubS) / (ubB + ubS) : ubClip((close - open) / nz(ubAtr, 1))
+float ubRng     = high - low
+float ubVCandle = ubRng > 0 ? 2 * (close - low) / ubRng - 1 : 0.0
+float ubVMom    = na(ubAtr) ? 0.0 : ubClip((ta.ema(close, 9) - ta.ema(close, 21)) / (0.5 * ubAtr))
+float ubVRsi    = ubClip((ta.rsi(close, 14) - 50) / 25)
+float ubBull = na
+float ubBear = na
+var label ubLblBull = na
+var label ubLblBear = na
+
+// ---- everything below runs on the last bar ----------------------------------------------------------------------
+var array<box> drawn = array.new<box>()
+var array<label> tags = array.new<label>()
+var array<line> vpDrawn = array.new<line>()
+pos = tablePos == "Bottom right" ? position.bottom_right : tablePos == "Top left" ? position.top_left : tablePos == "Bottom left" ? position.bottom_left : position.top_right
+var table tbl = table.new(pos, 2, 7, bgcolor = tableBg, frame_color = zoneColor, frame_width = 1, border_color = color.new(color.white, 85), border_width = 1)
+tsz = tableSize == "Small" ? size.small : tableSize == "Large" ? size.large : size.normal
+
+float sLo = na
+float sHi = na
+float sCoreLo = na
+float sCoreHi = na
+int sScore = 0
+float vpPocPrice = na
+float mainPoc = na
+string mainName = ""
+
+if barstate.islast
+    for b in drawn
+        b.delete()
+    drawn.clear()
+    for t in tags
+        t.delete()
+    tags.clear()
+    for l in vpDrawn
+        l.delete()
+    vpDrawn.clear()
+
+    names = array.new<string>()
+    los = array.new<float>()
+    his = array.new<float>()
+    if useIntra and not na(iLy)
+        names.push("yesterday"), los.push(iLy), his.push(iHy)
+    if useIntra and not na(iL5)
+        names.push("5 days"), los.push(iL5), his.push(iH5)
+    if useIntra and not na(iL20)
+        names.push("20 days"), los.push(iL20), his.push(iH20)
+    if not na(dL63)
+        names.push("3 months"), los.push(dL63), his.push(dH63)
+    if not na(dL252)
+        names.push("1 year"), los.push(dL252), his.push(dH252)
+
+    // -- the chart volume profile (last vpLook bars, live bar included) --
+    vVols = array.new<float>(vpRows, 0.0)
+    float vLo = na
+    float vStep = na
+    int vPoc = -1
+    int vVaA = -1
+    int vVaZ = -1
+    int vN = math.min(vpLook, bar_index + 1)
+    if vpShow or vpConfl
+        float lo0 = low
+        float hi0 = high
+        for i = 0 to vN - 1
+            lo0 := math.min(lo0, low[i])
+            hi0 := math.max(hi0, high[i])
+        if hi0 > lo0
+            vLo := lo0
+            vStep := (hi0 - lo0) / vpRows
+            float tot = 0.0
+            for i = 0 to vN - 1
+                bool bull = close[i] >= open[i]
+                bool inc = vpType == "Both" or (vpType == "Bullish" ? bull : not bull)
+                if inc
+                    float v = nz(volume[i]) > 0 ? volume[i] : 1.0
+                    int a = math.max(0, math.min(vpRows - 1, int(math.floor((low[i] - vLo) / vStep))))
+                    int z = math.max(a, math.min(vpRows - 1, int(math.floor((high[i] - vLo) / vStep))))
+                    float each = v / (z - a + 1)
+                    for k = a to z
+                        vVols.set(k, vVols.get(k) + each)
+                    tot += v
+            if tot > 0
+                vPoc := vVols.indexof(vVols.max())
+                vpPocPrice := vLo + (vPoc + 0.5) * vStep
+                [va1, va2] = grow(vVols, vPoc, tot * vpVA / 100)
+                vVaA := va1
+                vVaZ := va2
+                if vpConfl
+                    [c1, c2] = grow(vVols, vPoc, tot * share)
+                    names.push("chart"), los.push(vLo + c1 * vStep), his.push(vLo + (c2 + 1) * vStep)
+
+    // -- confluence: walk the segments between edges; merge touching segments where 2+ profiles overlap --
+    int m = names.size()
+    edges = array.new<float>()
+    if m > 0
+        for j = 0 to m - 1
+            edges.push(los.get(j))
+            edges.push(his.get(j))
+    edges.sort()
+
+    zLo = array.new<float>(), zHi = array.new<float>(), zCLo = array.new<float>(), zCHi = array.new<float>()
+    zScore = array.new<int>(), zWho = array.new<string>()
+    float cLo = na, float cHi = na, float ccLo = na, float ccHi = na
+    int cScore = 0
+    string cWho = ""
+    if edges.size() >= 2
+        for e = 0 to edges.size() - 2
+            float a = edges.get(e)
+            float b = edges.get(e + 1)
+            if b > a
+                float mid = (a + b) / 2
+                int cnt = 0
+                string who = ""
+                for j = 0 to m - 1
+                    if mid >= los.get(j) and mid <= his.get(j)
+                        cnt += 1
+                        who := who == "" ? names.get(j) : who + ", " + names.get(j)
+                if cnt >= 2
+                    if not na(cHi) and math.abs(cHi - a) < 1e-10
+                        if cnt > cScore
+                            ccLo := a, ccHi := b, cScore := cnt
+                        else if cnt == cScore and math.abs(ccHi - a) < 1e-10
+                            ccHi := b
+                        cHi := b
+                        for j = 0 to m - 1
+                            if mid >= los.get(j) and mid <= his.get(j) and not str.contains(cWho, names.get(j))
+                                cWho := cWho + ", " + names.get(j)
+                    else
+                        if not na(cLo)
+                            zLo.push(cLo), zHi.push(cHi), zCLo.push(ccLo), zCHi.push(ccHi), zScore.push(cScore), zWho.push(cWho)
+                        cLo := a, cHi := b, ccLo := a, ccHi := b, cScore := cnt, cWho := who
+                else if not na(cLo)
+                    zLo.push(cLo), zHi.push(cHi), zCLo.push(ccLo), zCHi.push(ccHi), zScore.push(cScore), zWho.push(cWho)
+                    cLo := na, cHi := na, cScore := 0, cWho := ""
+        if not na(cLo)
+            zLo.push(cLo), zHi.push(cHi), zCLo.push(ccLo), zCHi.push(ccHi), zScore.push(cScore), zWho.push(cWho)
+
+    // ONE purple zone: the most timeframes agreeing; ties go to the zone nearest the price
+    int best = -1
+    float bestDist = na
+    if zLo.size() > 0
+        for z = 0 to zLo.size() - 1
+            float d = close > zHi.get(z) ? close - zHi.get(z) : close < zLo.get(z) ? zLo.get(z) - close : 0.0
+            if zScore.get(z) < minScore
+                continue
+            if best < 0 or zScore.get(z) > zScore.get(best) or (zScore.get(z) == zScore.get(best) and d < bestDist)
+                best := z
+                bestDist := d
+    int left = bar_index - drawBack
+    int right = bar_index + 15
+    if best >= 0
+        sLo := zLo.get(best), sHi := zHi.get(best), sCoreLo := zCLo.get(best), sCoreHi := zCHi.get(best), sScore := zScore.get(best)
+        // the band, light
+        drawn.push(box.new(left, sHi, right, sLo, border_color = color.new(zoneColor, 100), bgcolor = color.new(zoneColor, 88), extend = extend.right))
+        // the core, darker with dashed edges (more timeframes = darker)
+        drawn.push(box.new(left, sCoreHi, right, sCoreLo, border_color = color.new(zoneColor, 20), border_style = line.style_dashed, bgcolor = color.new(zoneColor, math.max(40, 88 - 9 * sScore)), extend = extend.right))
+        tags.push(label.new(left, sHi, "Purple zone ×" + str.tostring(sScore) + " · " + zWho.get(best), style = label.style_label_lower_left, color = color.new(zoneColor, 100), textcolor = zoneColor, size = size.small))
+
+    // -- the main POC: from the source picked in the settings --
+    int xR = bar_index + vpOffset
+    bool fromChart = false
+    switch pocSrc
+        "Combined (purple zone core)" =>
+            if best >= 0
+                mainPoc := (sCoreLo + sCoreHi) / 2
+                mainName := "combined ×" + str.tostring(sScore)
+            else
+                mainPoc := vpPocPrice
+                mainName := "chart"
+                fromChart := true
+        "Chart (lookback bars)" =>
+            mainPoc := vpPocPrice
+            mainName := "chart"
+            fromChart := true
+        "Yesterday" =>
+            mainPoc := iPy
+            mainName := "yesterday"
+        "5 days" =>
+            mainPoc := iP5
+            mainName := "5 days"
+        "20 days" =>
+            mainPoc := iP20
+            mainName := "20 days"
+        "3 months" =>
+            mainPoc := dP63
+            mainName := "3 months"
+        "1 year" =>
+            mainPoc := dP252
+            mainName := "1 year"
+
+    // -- each timeframe's POC: thin dotted lines, "POC 20D: price" --
+    if showTfPoc
+        tfP = array.from(useIntra ? iPy : na, useIntra ? iP5 : na, useIntra ? iP20 : na, dP63, dP252)
+        tfN = array.from("1D", "5D", "20D", "3M", "1Y")
+        for j = 0 to 4
+            float p = tfP.get(j)
+            if not na(p)
+                vpDrawn.push(line.new(left, p, xR, p, color = tfPocColor, width = 1, style = line.style_dotted))
+                tags.push(label.new(xR, p, "POC " + tfN.get(j) + ": " + str.tostring(p, format.mintick), style = label.style_label_left, color = color.new(tfPocColor, 100), textcolor = tfPocColor, size = size.tiny))
+
+    // -- the main POC line: dark red, with "POC: price" at its right end --
+    if vpShow and not na(mainPoc)
+        int xL = fromChart ? bar_index - vN + 1 : left
+        vpDrawn.push(line.new(xL, mainPoc, xR, mainPoc, color = vpPocColor, width = vpThick))
+        tags.push(label.new(xR, mainPoc, "POC: " + str.tostring(mainPoc, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small))
+
+    // -- Bull % above / Bear % below the main POC (live) --
+    ubLblBull.delete()
+    ubLblBear.delete()
+    if not na(mainPoc)
+        float vLevel = na(ubAtr) ? 0.0 : ubClip((close - mainPoc) / (0.5 * ubAtr))
+        float wSum = ubWLevel + ubWFlow + ubWCandle + ubWMom + ubWRsi
+        float score = wSum > 0 ? (ubWLevel * vLevel + ubWFlow * ubVFlow + ubWCandle * ubVCandle + ubWMom * ubVMom + ubWRsi * ubVRsi) / wSum : 0.0
+        ubBull := math.round(50 + 50 * score)
+        ubBear := 100 - ubBull
+        if ubShow
+            string uSz = ubSize == "Huge" ? size.huge : ubSize == "Large" ? size.large : size.normal
+            ubLblBull := label.new(bar_index + ubX, mainPoc, "Bull - " + str.tostring(ubBull) + "%", style = label.style_label_down, color = color.new(color.black, 100), textcolor = ubBullCol, size = uSz, tooltip = "Votes: POC side " + str.tostring(math.round(50 + 50 * vLevel)) + "% · flow " + (ubLive ? "(live) " : "") + str.tostring(math.round(50 + 50 * ubVFlow)) + "% · candle " + str.tostring(math.round(50 + 50 * ubVCandle)) + "% · momentum " + str.tostring(math.round(50 + 50 * ubVMom)) + "% · RSI " + str.tostring(math.round(50 + 50 * ubVRsi)) + "%")
+            ubLblBear := label.new(bar_index + ubX, mainPoc, "Bear - " + str.tostring(ubBear) + "%", style = label.style_label_up, color = color.new(color.black, 100), textcolor = ubBearCol, size = uSz)
+
+    if showTable
+        tbl.clear(0, 0, 1, 6)
+        if best >= 0
+            string where = close > sHi ? str.tostring((close / sHi - 1) * 100, "#.#") + "% above the zone (support below)"
+                         : close < sLo ? str.tostring((1 - close / sLo) * 100, "#.#") + "% below the zone (resistance above)"
+                         : "Inside the zone"
+            tbl.cell(0, 0, "Purple zone", text_color = color.white, text_size = tsz, bgcolor = zoneColor, text_halign = text.align_left)
+            tbl.cell(1, 0, "×" + str.tostring(sScore) + " timeframes agree", text_color = color.white, text_size = tsz, bgcolor = zoneColor, text_halign = text.align_left)
+            tbl.cell(0, 1, "Core", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 1, str.tostring(sCoreLo, format.mintick) + " – " + str.tostring(sCoreHi, format.mintick), text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(0, 2, "Band", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 2, str.tostring(sLo, format.mintick) + " – " + str.tostring(sHi, format.mintick), text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(0, 3, "Timeframes", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 3, zWho.get(best), text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(0, 4, "Price", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 4, where, text_color = close > sHi ? color.new(#34d399, 0) : close < sLo ? color.new(#f87171, 0) : color.new(#fbbf24, 0), text_size = tsz, text_halign = text.align_left)
+        else
+            tbl.cell(0, 0, "Purple zone", text_color = color.white, text_size = tsz, bgcolor = zoneColor, text_halign = text.align_left)
+            tbl.cell(1, 0, "None: fewer than " + str.tostring(minScore) + " timeframes agree", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+        if not na(mainPoc)
+            string pocWhere = best >= 0 and mainPoc >= sLo and mainPoc <= sHi ? ", inside the purple zone" : ""
+            tbl.cell(0, 5, "POC", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 5, str.tostring(mainPoc, format.mintick) + " (" + mainName + pocWhere + ")", text_color = color.new(#f87171, 0), text_size = tsz, text_halign = text.align_left)
+        if vPoc >= 0
+            tbl.cell(0, 6, "Chart value area", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 6, str.tostring(vLo + vVaA * vStep, format.mintick) + " – " + str.tostring(vLo + (vVaZ + 1) * vStep, format.mintick), text_color = tableText, text_size = tsz, text_halign = text.align_left)
+
+// hidden outputs (data window / alerts)
+plot(sCoreLo, "Purple zone core low", color = zoneColor, display = display.data_window)
+plot(sCoreHi, "Purple zone core high", color = zoneColor, display = display.data_window)
+plot(sScore, "Purple zone score", display = display.data_window)
+plot(vpPocPrice, "Chart POC", color = vpPocColor, display = display.data_window)
+plot(mainPoc, "Main POC", color = vpPocColor, display = display.data_window)
+alertcondition(not na(sCoreLo) and low <= sCoreHi and high >= sCoreLo, "Price at the purple zone", "{{ticker}} is trading at its purple zone")
+alertcondition(not na(mainPoc) and low <= mainPoc and high >= mainPoc, "Price at the main POC", "{{ticker}} is trading at its POC")
+plot(ubBull, "Bull %", display = display.data_window)
+plot(ubBear, "Bear %", display = display.data_window)
+alertcondition(not na(ubBull) and ubBull >= ubAlert, "Bull % high", "{{ticker}} Bull % at the POC is at or above the alert level ({{close}})")
+alertcondition(not na(ubBear) and ubBear >= ubAlert, "Bear % high", "{{ticker}} Bear % at the POC is at or above the alert level ({{close}})")
