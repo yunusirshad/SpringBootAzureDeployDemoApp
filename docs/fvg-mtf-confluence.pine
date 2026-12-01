@@ -22,7 +22,7 @@ indicator("MTF FVG Confluence + EQH/EQL", shorttitle = "FVG MTF", overlay = true
 //   PRO FILTERS
 //   1 · PREMIUM / DISCOUNT: the swing range = strong/weak high .. low above. Top half = PREMIUM (red), bottom
 //       half = DISCOUNT (green), split by the 50% EQUILIBRIUM line. Buy FVGs belong in DISCOUNT, sell FVGs in
-//       PREMIUM: each zone is tagged ✓ / ✗ (or the wrong-side ones are hidden).
+//       PREMIUM: bullish FVGs in PREMIUM and bearish FVGs in DISCOUNT are removed (or, optionally, tagged ✗).
 //   2 · THE 50% LINE (consequent encroachment): every zone shows its 50% line. RESPECTED = price reached the 50%
 //       and is holding on the right side of it (entry near 50%). DEAD = a candle body closes through the gap
 //       (default), or, strict mode, a body closes past its 50% line: the gap is removed.
@@ -48,7 +48,7 @@ showFb   = input.bool(true, "No zone on a side? Show the best single-timeframe F
 
 grpP = "Pro filters: premium / discount + 50% line"
 showPD   = input.bool(true, "Shade PREMIUM / DISCOUNT of the swing range", group = grpP, tooltip = "The range is the strong / weak high and low (Structure timeframe below). Needs 'Show strong / weak high & low' structure, which is computed even if its lines are hidden.", display = display.none)
-pdMode   = input.string("Tag ✓ / ✗", "FVG on the wrong side of 50%", ["Tag ✓ / ✗", "Hide it"], group = grpP, tooltip = "Buy FVGs belong in DISCOUNT (below 50%), sell FVGs in PREMIUM (above 50%).", display = display.none)
+pdMode   = input.string("Hide it", "FVG on the wrong side of 50%", ["Hide it", "Tag ✓ / ✗"], group = grpP, tooltip = "Hide it (default): bullish FVGs in PREMIUM and bearish FVGs in DISCOUNT are removed from the chart. Buy FVGs belong in DISCOUNT (below 50%), sell FVGs in PREMIUM (above 50%). Tag: keep them, marked ✗.", display = display.none)
 showCE   = input.bool(true, "Show each zone's 50% line", group = grpP, display = display.none)
 colPrem  = input.color(color.new(#f23645, 0), "Premium", group = grpP, display = display.none)
 colDisc  = input.color(color.new(#089981, 0), "Discount", group = grpP, display = display.none)
