@@ -1,0 +1,569 @@
+//@version=6
+indicator("Liquidity Waiting: Grab / Sweep", "Liq Grab/Sweep", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 300)
+
+// ════════════════════════════════════════════════════════════════
+// Liquidity WAITING to be absorbed — Solid and Strong levels only.
+//
+// Levels (every one sourced from a fixed timeframe, same map on any chart TF):
+//   Key levels (orange)  · prev day / week / month H-L, NY session H-L, NY premarket H-L
+//                          (PD / NY / PreMkt = Solid, PW = Strong, PM = Very strong)
+//   HTF swings (blue)    · 1H / 4H / Daily swing highs / lows, weighted by volume ×
+//                          timeframe, decayed by time. Only Solid (2×+) and Strong (3×+) are drawn.
+//   EQH / EQL (red-orange) · equal highs / lows from several timeframes merged (2+ touches).
+// Each level has a liquidity band on its stop side (width = × daily ATR):
+//   grey = absorbed so far, colour = liquidity LEFT. Once price trades through the whole
+//   band the liquidity is gone and the level is removed: only levels still waiting are shown.
+//
+// Labels (closed candles, once per level):
+//   GRAB  · a wick past the level, the SAME candle closes back → stops grabbed, rejected
+//   SWEEP · a candle CLOSES past the level, then price closes back on the original side
+//           within N candles → stops swept, failed break, reversal watch
+// Proxy only: Pine has no Level 2 / real resting-order data.
+// ════════════════════════════════════════════════════════════════
+
+// ─── Inputs ─────────────────────────────────────────────────────
+grpK    = "Key levels"
+showD   = input.bool(true, "Previous day high/low", group = grpK, display = display.none)
+showW   = input.bool(true, "Previous week high/low", group = grpK, display = display.none)
+showM   = input.bool(true, "Previous month high/low", group = grpK, display = display.none)
+showNY  = input.bool(true, "New York session high/low (previous session)", group = grpK, tooltip = "Skipped when it is the same price as PDH/PDL (normal on stocks).", display = display.none)
+showPre = input.bool(true, "New York premarket high/low", group = grpK, tooltip = "Needs extended trading hours turned on for the chart.", display = display.none)
+sessNY  = input.session("0930-1600", "New York session", group = grpK, display = display.none)
+sessPre = input.session("0400-0930", "New York premarket", group = grpK, display = display.none)
+tz      = input.string("America/New_York", "Session timezone", group = grpK, display = display.none)
+keyCol  = input.color(#ff9f1a, "Key level color", group = grpK, display = display.none)
+
+grpB      = "Liquidity bands"
+bandAtr   = input.float(0.1, "Band width (× daily ATR)", 0.005, 0.5, 0.005, group = grpB, tooltip = "How far beyond a high/low the resting stops are assumed to sit. Price must trade through the whole band for the liquidity to be gone.", display = display.none)
+showBands = input.bool(true, "Draw bands (grey = absorbed, colour = left)", group = grpB, display = display.none)
+absCol    = input.color(color.new(#b2b5be, 45), "Absorbed part", group = grpB, display = display.none)
+leftKey   = input.color(color.new(#ff9f1a, 70), "Left part (key levels)", group = grpB, display = display.none)
+leftHeat  = input.color(color.new(#2f3cff, 60), "Left part (HTF swings)", group = grpB, display = display.none)
+
+grpH      = "HTF swings (Solid 2×+ / Strong 3×+ only)"
+useH1     = input.bool(true, "1H swings  (weight 1×)", group = grpH, display = display.none)
+useH4     = input.bool(true, "4H swings  (weight 2×)", group = grpH, display = display.none)
+useD1     = input.bool(true, "Daily swings (weight 3×)", group = grpH, display = display.none)
+pivLen    = input.int(3, "Pivot strength (HTF bars each side)", 1, 20, group = grpH, display = display.none)
+halfLifeH = input.float(72.0, "Half-life (hours)", 1.0, 2000.0, group = grpH, display = display.none)
+mergePct  = input.float(0.05, "Merge distance (× daily ATR)", 0.0, 1.0, 0.01, group = grpH, display = display.none)
+maxLevels = input.int(150, "Max tracked levels", 10, 150, group = grpH, display = display.none)
+colSolid  = input.color(color.new(#6f7cff, 20), "Solid (2×+)", group = grpH, display = display.none)
+colStrong = input.color(color.new(#2f3cff, 0), "Strong (3×+)", group = grpH, display = display.none)
+
+grpEq  = "EQH / EQL"
+showEq = input.bool(true, "Show EQH / EQL", group = grpEq, tooltip = "Swing highs / lows from the chart timeframe, 15m, 1H, 4H and Daily pooled; swings at (almost) the same price become ONE level. 2 touches = Solid; 3+ touches or 2+ timeframes = Strong. Removed once price trades through it.", display = display.none)
+eqLen  = input.int(3, "Chart-timeframe swing strength (bars each side)", 1, 10, group = grpEq, display = display.none)
+eqTol  = input.float(0.05, "Equal within (× daily ATR)", 0.005, 0.5, 0.005, group = grpEq, display = display.none)
+eqMin  = input.int(2, "Minimum touches (2 = Solid and up, 3 = Strong only)", 2, 6, group = grpEq, display = display.none)
+eq15   = input.bool(true, "Include 15m swings", group = grpEq, display = display.none)
+eqHTF  = input.bool(true, "Include 1H / 4H / Daily swings", group = grpEq, display = display.none)
+colEq  = input.color(#ff5d00, "EQH / EQL color", group = grpEq, display = display.none)
+
+grpTch    = "GRAB / SWEEP labels"
+showGrab  = input.bool(true, "GRAB: wick past, same candle closes back", group = grpTch, display = display.none)
+showSweep = input.bool(true, "SWEEP: closes past, then comes back", group = grpTch, display = display.none)
+sweepBars = input.int(3, "SWEEP: must come back within N candles", 1, 20, group = grpTch, display = display.none)
+touchKeys = input.bool(true, "On key levels", group = grpTch, display = display.none)
+touchHeat = input.bool(true, "On HTF swing levels", group = grpTch, display = display.none)
+touchEq   = input.bool(true, "On EQH / EQL", group = grpTch, display = display.none)
+colGrab   = input.color(#ff9f1a, "GRAB color", group = grpTch, display = display.none)
+colSweep  = input.color(#9c27b0, "SWEEP color", group = grpTch, display = display.none)
+
+grpL        = "Text"
+showZoneLbl = input.bool(true, "Absorbed / Left text on each level", group = grpL, display = display.none)
+lblSize     = input.string("Normal", "Label size", ["Small", "Normal", "Large"], group = grpL, display = display.none)
+zoneLblOff  = input.int(8, "Text: bars right of last candle", -300, 300, group = grpL, display = display.none)
+zoneTxtCol  = input.color(color.black, "Text color", group = grpL, display = display.none)
+txtGap      = input.float(0.08, "Stack texts closer than (× daily ATR)", 0.0, 1.0, 0.01, group = grpL, display = display.none)
+
+// ─── Shared ─────────────────────────────────────────────────────
+SOLID  = 2.0
+STRONG = 3.0
+MININT = 0.3     // below this a swing level stops being tracked at all
+
+chartSec = timeframe.in_seconds()
+ms       = chartSec * 1000
+noCol    = color.new(color.black, 100)
+dATR     = request.security(syminfo.tickerid, "D", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+mergeDist = mergePct * nz(dATR, 0.0)
+bandW    = math.max(syminfo.mintick, bandAtr * nz(dATR, 0.0))
+decay    = math.pow(0.5, chartSec / (halfLifeH * 3600.0))
+labelX   = time + 3 * ms
+lblSz    = lblSize == "Small" ? size.small : lblSize == "Large" ? size.large : size.normal
+
+// Absorbed share of a band: 0 = untouched, 1 = traded all the way through
+absorbedOf(int side, float price, float w, float deepest) =>
+    float a = na(deepest) or w <= 0 ? 0.0 : (side == 1 ? deepest - price : price - deepest) / w
+    math.max(0.0, math.min(1.0, a))
+
+fmtPct(float x) =>
+    str.tostring(math.round(x * 100)) + "%"
+
+fmtAge(int t0) =>
+    float hrs = na(t0) ? na : (time - t0) / 3600000.0
+    na(hrs) ? "" : hrs < 48 ? str.tostring(math.max(0, math.round(hrs))) + "h" : str.tostring(math.round(hrs / 24)) + "d"
+
+sideShort(int side) =>
+    side == 1 ? "Buy-side" : "Sell-side"
+
+heatStrength(float x) =>
+    x >= STRONG ? "Strong" : "Solid"
+
+keyStrength(string name) =>
+    str.startswith(name, "PM") ? "Very strong" : str.startswith(name, "PW") ? "Strong" : "Solid"
+
+zoneText(int x, float y, string txt) =>
+    label.new(x, y, txt, xloc = xloc.bar_time, style = label.style_label_down, color = noCol, textcolor = zoneTxtCol, size = lblSz, text_formatting = text.format_bold)
+
+// Grey absorbed part + coloured remaining part of a band
+drawBand(array<box> bxs, int side, float price, float w, float a, int x1, int x2, color leftC) =>
+    float far  = side == 1 ? price + w : price - w
+    float edge = side == 1 ? price + a * w : price - a * w
+    if a > 0
+        bxs.push(box.new(x1, math.max(price, edge), x2, math.min(price, edge), xloc = xloc.bar_time, bgcolor = absCol, border_color = noCol))
+    if a < 1
+        bxs.push(box.new(x1, math.max(edge, far), x2, math.min(edge, far), xloc = xloc.bar_time, bgcolor = leftC, border_color = noCol))
+    bxs.size()
+
+// ─── GRAB / SWEEP labels ────────────────────────────────────────
+var array<label> touchLabels = array.new<label>()
+var array<bool>  touchNow    = array.from(false, false)   // GRAB, SWEEP on this bar
+touchNow.fill(false)
+
+// A level price closed past: SWEEP if it comes back within N candles
+type Pend
+    float  p
+    int    side
+    string name
+    int    bar
+var array<Pend> pends = array.new<Pend>()
+
+// t: 1 GRAB · 2 SWEEP
+drawTouch(int t, int side, string name, float p) =>
+    touchNow.set(t - 1, true)
+    string word = t == 1 ? "GRAB" : "SWEEP"
+    string why  = t == 1 ? "wick past the level, closed back: stops grabbed" : side == 1 ? "broke above and came back below: stops swept, reversal watch" : "broke below and came back above: stops swept, reversal watch"
+    bool   up   = side == 1
+    touchLabels.push(label.new(bar_index, up ? high : low, word + " · " + name + " " + str.tostring(p, format.mintick), style = up ? label.style_label_down : label.style_label_up, color = t == 1 ? colGrab : colSweep, textcolor = t == 1 ? color.black : color.white, size = lblSz, text_formatting = text.format_bold, tooltip = word + " " + name + " " + str.tostring(p, format.mintick) + ": " + why))
+    if touchLabels.size() > 60
+        touchLabels.shift().delete()
+    touchLabels.size()
+
+// Per level, every bar; mask bit 1 = GRAB shown, bit 4 = break being tracked
+touchMark(int side, float p, string name, int mask) =>
+    int m = mask
+    if barstate.isconfirmed
+        bool wick   = side == 1 ? high > p : low < p
+        bool beyond = side == 1 ? close > p : close < p
+        if beyond and int(m / 4) % 2 == 0
+            m += 4
+            if showSweep
+                pends.push(Pend.new(p, side, name, bar_index))
+        else if wick and not beyond and m % 2 == 0
+            m += 1
+            if showGrab
+                drawTouch(1, side, name, p)
+    m
+
+// ════════════════════════════════════════════════════════════════
+// KEY LEVELS
+// ════════════════════════════════════════════════════════════════
+type Key
+    string name
+    int    side
+    float  price   = na
+    float  w       = na
+    float  deepest = na
+    int    x1      = na
+    bool   taken   = false
+    bool   grabbed = false
+    line   ln
+    int    touchMask = 0
+
+updKey(Key k, float p, int t, bool on) =>
+    if not on or na(p)
+        k.ln.delete()
+        k.ln    := na
+        k.price := na
+    else
+        if na(k.price) or p != k.price
+            k.price     := p
+            k.w         := bandW
+            k.deepest   := na
+            k.taken     := false
+            k.grabbed   := false
+            k.touchMask := 0
+            k.x1        := na(t) ? time : t
+            k.ln.delete()
+            // second point one bar to the right: a zero-length line with extend.right draws vertical
+            k.ln := line.new(k.x1, p, k.x1 + ms, p, xloc = xloc.bar_time, extend = extend.right, color = keyCol, width = 2)
+        if not k.taken
+            if touchKeys
+                k.touchMask := touchMark(k.side, p, k.name, k.touchMask)
+            bool into = k.side == 1 ? high > p : low < p
+            if into
+                k.deepest := k.side == 1 ? math.max(nz(k.deepest, high), high) : math.min(nz(k.deepest, low), low)
+                if absorbedOf(k.side, p, k.w, k.deepest) >= 1
+                    // liquidity gone: remove the level
+                    k.taken := true
+                    k.ln.delete()
+                    k.ln := na
+                else if (k.side == 1 ? close < p : close > p)
+                    k.grabbed := true
+    k.taken
+
+// Session tracker: the last COMPLETED session's high/low and its end time
+trackSess(string tf, string sess, string z) =>
+    bool inS = not na(time(tf, sess, z))
+    var float curH  = na
+    var float curL  = na
+    var float doneH = na
+    var float doneL = na
+    var int   doneT = na
+    if inS and not inS[1]
+        curH := high
+        curL := low
+    else if inS
+        curH := math.max(curH, high)
+        curL := math.min(curL, low)
+    if not inS and inS[1]
+        doneH := curH
+        doneL := curL
+        doneT := time
+    [doneH, doneL, doneT]
+
+allSess(string tf) =>
+    [nyH, nyL, nyT] = trackSess(tf, sessNY, tz)
+    [prH, prL, prT] = trackSess(tf, sessPre, tz)
+    [nyH, nyL, nyT, prH, prL, prT]
+
+// Fixed-timeframe sources (non-repainting: [1] + lookahead_on)
+[pdH, pdL, pdT] = request.security(syminfo.tickerid, "D", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+[pwH, pwL, pwT] = request.security(syminfo.tickerid, "W", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+[pmH, pmL, pmT] = request.security(syminfo.tickerid, "M", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+
+sessTf = chartSec <= 900 ? timeframe.period : "15"
+[nyH, nyL, nyT, prH, prL, prT] = request.security(syminfo.tickerid, sessTf, allSess(sessTf))
+
+bool intraday = chartSec < 86400
+bool nyHOn = showNY and intraday and not (showD and math.abs(nyH - pdH) <= syminfo.mintick)
+bool nyLOn = showNY and intraday and not (showD and math.abs(nyL - pdL) <= syminfo.mintick)
+
+var array<Key> keys = array.from(Key.new("PDH", 1), Key.new("PDL", -1), Key.new("PWH", 1), Key.new("PWL", -1), Key.new("PMH", 1), Key.new("PML", -1), Key.new("NY H", 1), Key.new("NY L", -1), Key.new("PreMkt H", 1), Key.new("PreMkt L", -1))
+
+array<float> kPrice = array.from(pdH, pdL, pwH, pwL, pmH, pmL, nyH, nyL, prH, prL)
+array<int>   kTime  = array.from(pdT, pdT, pwT, pwT, pmT, pmT, nyT, nyT, prT, prT)
+array<bool>  kOn    = array.from(showD and chartSec <= 86400, showD and chartSec <= 86400, showW and chartSec <= 604800, showW and chartSec <= 604800, showM, showM, nyHOn, nyLOn, showPre and intraday, showPre and intraday)
+
+for [i, k] in keys
+    updKey(k, kPrice.get(i), kTime.get(i), kOn.get(i))
+
+// ════════════════════════════════════════════════════════════════
+// HTF SWING LEVELS (Solid / Strong only)
+// ════════════════════════════════════════════════════════════════
+type Level
+    float price
+    float intensity
+    int   side
+    float w
+    float deepest
+    int   x1
+    bool  grabbed = false
+    line  core
+    int   touchMask = 0
+
+var array<Level> levels = array.new<Level>()
+
+leftInt(Level l) =>
+    l.intensity * (1 - absorbedOf(l.side, l.price, l.w, l.deepest))
+
+addLevel(float price, float inten, int side, int t) =>
+    bool merged = false
+    if mergeDist > 0
+        for l in levels
+            if l.side == side and math.abs(l.price - price) <= mergeDist
+                float tot = l.intensity + inten
+                l.price     := (l.price * l.intensity + price * inten) / tot
+                l.intensity := tot
+                l.w         := math.max(l.w, bandW)
+                l.x1        := math.min(l.x1, t)
+                l.core.set_y1(l.price)
+                l.core.set_y2(l.price)
+                merged := true
+                break
+    if not merged
+        line core = line.new(t, price, t + ms, price, xloc = xloc.bar_time, extend = extend.right, color = noCol, width = 2)
+        levels.push(Level.new(price, inten, side, bandW, na, t, false, core))
+        if levels.size() > maxLevels
+            int   wi = 0
+            float wv = leftInt(levels.get(0))
+            for [j, lv] in levels
+                float li = leftInt(lv)
+                if li < wv
+                    wv := li
+                    wi := j
+            levels.get(wi).core.delete()
+            levels.remove(wi)
+
+// HTF pivot (confirmed, non-repainting): price, pivot bar time, relative volume
+pivData() =>
+    ph  = ta.pivothigh(high, pivLen, pivLen)
+    pl  = ta.pivotlow(low, pivLen, pivLen)
+    rel = nz(volume / ta.sma(volume, 20), 1.0)
+    [ph[1], pl[1], time[pivLen + 1], rel[pivLen + 1]]
+
+[h1H, h1L, h1T, h1R]     = request.security(syminfo.tickerid, "60",  pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+[h4H, h4L, h4T, h4R]     = request.security(syminfo.tickerid, "240", pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+[d1H, d1L, d1T, d1R]     = request.security(syminfo.tickerid, "D",   pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+[m15H, m15L, m15T, m15R] = request.security(syminfo.tickerid, "15",  pivData(), gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_on)
+
+// Decay, absorb, remove when the liquidity is gone
+int n = levels.size()
+if n > 0
+    for i = n - 1 to 0
+        Level l = levels.get(i)
+        l.intensity *= decay
+        if touchHeat and l.intensity >= SOLID
+            l.touchMask := touchMark(l.side, l.price, heatStrength(l.intensity) + " " + str.tostring(l.intensity, "#.#") + "×", l.touchMask)
+        bool gone = false
+        bool into = l.side == 1 ? high > l.price : low < l.price
+        if into
+            l.deepest := l.side == 1 ? math.max(nz(l.deepest, high), high) : math.min(nz(l.deepest, low), low)
+            if absorbedOf(l.side, l.price, l.w, l.deepest) >= 1
+                gone := true
+            else if (l.side == 1 ? close < l.price : close > l.price)
+                l.grabbed := true
+        if gone or leftInt(l) < MININT
+            l.core.delete()
+            levels.remove(i)
+
+// New HTF levels (only from timeframes ≥ chart timeframe)
+if useH1 and chartSec <= 3600
+    if not na(h1H)
+        addLevel(h1H, h1R * 1.0, 1, h1T)
+    if not na(h1L)
+        addLevel(h1L, h1R * 1.0, -1, h1T)
+if useH4 and chartSec <= 14400
+    if not na(h4H)
+        addLevel(h4H, h4R * 2.0, 1, h4T)
+    if not na(h4L)
+        addLevel(h4L, h4R * 2.0, -1, h4T)
+if useD1 and chartSec <= 86400
+    if not na(d1H)
+        addLevel(d1H, d1R * 3.0, 1, d1T)
+    if not na(d1L)
+        addLevel(d1L, d1R * 3.0, -1, d1T)
+
+// ════════════════════════════════════════════════════════════════
+// EQH / EQL (all timeframes merged)
+// ════════════════════════════════════════════════════════════════
+type Sw
+    float  p
+    int    t      // swing bar time
+    int    sec    // its timeframe in seconds
+    string tf
+
+type EqLv
+    float  price
+    int    side
+    string name
+    int    x1
+    int    touchMask = 0
+
+var array<Sw>   swHi   = array.new<Sw>()
+var array<Sw>   swLo   = array.new<Sw>()
+var array<EqLv> eqLvls = array.new<EqLv>()
+float eqPH   = ta.pivothigh(high, eqLen, eqLen)
+float eqPL   = ta.pivotlow(low, eqLen, eqLen)
+float eqTolP = eqTol * nz(dATR, ta.atr(14) * 5)
+
+// labels on the EQ levels as they stood before this bar
+if showEq and touchEq
+    for e in eqLvls
+        e.touchMask := touchMark(e.side, e.price, e.name, e.touchMask)
+
+addSw(array<Sw> arr, float p, int t, int sec, string tf) =>
+    if not na(p)
+        arr.push(Sw.new(p, t, sec, tf))
+        if arr.size() > 100
+            arr.shift()
+    arr.size()
+
+// swings traded through are gone
+if swHi.size() > 0
+    for i = swHi.size() - 1 to 0
+        if high > swHi.get(i).p
+            swHi.remove(i)
+if swLo.size() > 0
+    for i = swLo.size() - 1 to 0
+        if low < swLo.get(i).p
+            swLo.remove(i)
+string chartTfLbl = chartSec >= 86400 ? "D" : chartSec >= 3600 ? str.tostring(chartSec / 3600) + "H" : str.tostring(chartSec / 60) + "m"
+addSw(swHi, eqPH, time[eqLen], chartSec, chartTfLbl)
+addSw(swLo, eqPL, time[eqLen], chartSec, chartTfLbl)
+if eq15 and chartSec < 900
+    addSw(swHi, m15H, m15T, 900, "15m")
+    addSw(swLo, m15L, m15T, 900, "15m")
+if eqHTF
+    if chartSec < 3600
+        addSw(swHi, h1H, h1T, 3600, "1H")
+        addSw(swLo, h1L, h1T, 3600, "1H")
+    if chartSec < 14400
+        addSw(swHi, h4H, h4T, 14400, "4H")
+        addSw(swLo, h4L, h4T, 14400, "4H")
+    if chartSec < 86400
+        addSw(swHi, d1H, d1T, 86400, "D")
+        addSw(swLo, d1L, d1T, 86400, "D")
+
+// merge swings within tol into one level; touches = distinct swings
+eqBuild(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns, array<int> xs) =>
+    int nSw = sw.size()
+    if nSw >= 2
+        array<float> pr = array.new<float>()
+        for x in sw
+            pr.push(x.p)
+        array<int> idx = pr.sort_indices(order.ascending)
+        int i = 0
+        while i < nSw
+            int j = i
+            while j + 1 < nSw and pr.get(idx.get(j + 1)) - pr.get(idx.get(i)) <= tol
+                j += 1
+            if j > i
+                array<int> ts = array.new<int>()
+                array<int> sc = array.new<int>()
+                string tfs = ""
+                int    nTf = 0
+                for k = i to j
+                    Sw x = sw.get(idx.get(k))
+                    ts.push(x.t)
+                    sc.push(x.sec)
+                    if not str.contains("+" + tfs + "+", "+" + x.tf + "+")
+                        tfs := tfs == "" ? x.tf : tfs + "+" + x.tf
+                        nTf += 1
+                array<int> ord = ts.sort_indices(order.ascending)
+                int touches = 0
+                int lastT   = na
+                int lastSec = 0
+                for o in ord
+                    int t0 = ts.get(o)
+                    int s0 = sc.get(o)
+                    if na(lastT) or t0 - lastT >= math.max(s0, lastSec) * 1000
+                        touches += 1
+                        lastT   := t0
+                        lastSec := s0
+                    else
+                        lastSec := math.max(lastSec, s0)
+                if touches >= eqMin
+                    bool strong = touches >= 3 or nTf >= 2
+                    ps.push(side == 1 ? pr.get(idx.get(j)) : pr.get(idx.get(i)))
+                    ns.push((side == 1 ? "EQH ×" : "EQL ×") + str.tostring(touches) + " (" + tfs + ") " + (strong ? "Strong" : "Solid"))
+                    xs.push(ts.min())
+            i := j + 1
+    ps.size()
+
+// keep the label history of levels that are still there
+if showEq
+    array<float>  nP = array.new<float>()
+    array<string> nN = array.new<string>()
+    array<int>    nX = array.new<int>()
+    eqBuild(swHi, 1, eqTolP, nP, nN, nX)
+    int nHi = nP.size()
+    eqBuild(swLo, -1, eqTolP, nP, nN, nX)
+    array<EqLv> fresh = array.new<EqLv>()
+    for [k, p] in nP
+        int side = k < nHi ? 1 : -1
+        int mask = 0
+        for e in eqLvls
+            if e.side == side and math.abs(e.price - p) <= eqTolP
+                mask := e.touchMask
+                break
+        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(k), mask))
+    eqLvls := fresh
+
+// ─── SWEEP: did a break come back within N candles? ─────────────
+if barstate.isconfirmed and pends.size() > 0
+    for i = pends.size() - 1 to 0
+        Pend q = pends.get(i)
+        if bar_index > q.bar
+            bool back = q.side == 1 ? close < q.p : close > q.p
+            if back
+                drawTouch(2, q.side, q.name, q.p)
+                pends.remove(i)
+            else if bar_index - q.bar >= sweepBars
+                pends.remove(i)   // held beyond the level: not a sweep
+
+// ─── Last bar: colours, bands, text ─────────────────────────────
+var array<box>   bandBoxes  = array.new<box>()
+var array<label> infoLabels = array.new<label>()
+var array<line>  eqLines    = array.new<line>()
+var array<label> eqLbls     = array.new<label>()
+
+if barstate.islast
+    for b in bandBoxes
+        b.delete()
+    bandBoxes.clear()
+    for lb in infoLabels
+        lb.delete()
+    infoLabels.clear()
+    for x in eqLines
+        x.delete()
+    eqLines.clear()
+    for x in eqLbls
+        x.delete()
+    eqLbls.clear()
+
+    int zoneX = time + zoneLblOff * ms
+    array<float>  zY = array.new<float>()
+    array<string> zS = array.new<string>()
+
+    // key levels still waiting
+    for k in keys
+        if not na(k.price) and not k.taken
+            float a = absorbedOf(k.side, k.price, k.w, k.deepest)
+            if showBands
+                drawBand(bandBoxes, k.side, k.price, k.w, a, k.x1, labelX, leftKey)
+            if showZoneLbl
+                zY.push(math.max(k.price, k.price + k.side * k.w))
+                zS.push(k.name + " " + str.tostring(k.price, format.mintick) + " · " + sideShort(k.side) + " · " + keyStrength(k.name) + " · " + fmtAge(k.x1) + (k.grabbed ? " · GRABBED" : "") + "  ·  Absorbed " + fmtPct(a) + " | Left " + fmtPct(1 - a))
+
+    // HTF swing levels: Solid / Strong only
+    int cnt = 0
+    for l in levels
+        bool vis = l.intensity >= SOLID
+        l.core.set_color(vis ? (l.intensity >= STRONG ? colStrong : colSolid) : noCol)
+        l.core.set_width(l.intensity >= STRONG ? 3 : 2)
+        if vis and cnt < 40
+            float a = absorbedOf(l.side, l.price, l.w, l.deepest)
+            if showBands
+                drawBand(bandBoxes, l.side, l.price, l.w, a, l.x1, labelX, leftHeat)
+            if showZoneLbl
+                zY.push(math.max(l.price, l.price + l.side * l.w))
+                zS.push((l.side == 1 ? "▲ " : "▼ ") + sideShort(l.side) + " " + str.tostring(l.intensity, "#.#") + "× " + heatStrength(l.intensity) + " · " + fmtAge(l.x1) + (l.grabbed ? " · GRABBED" : "") + "  ·  Absorbed " + fmtPct(a) + " | Left " + fmtPct(1 - a))
+            cnt += 1
+
+    // EQH / EQL
+    if showEq
+        for e in eqLvls
+            eqLines.push(line.new(e.x1, e.price, e.x1 + ms, e.price, xloc = xloc.bar_time, extend = extend.right, color = colEq, width = str.contains(e.name, "Strong") ? 3 : 2))
+            eqLbls.push(label.new(time + (zoneLblOff + 2) * ms, e.price, e.name + " " + str.tostring(e.price, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = noCol, textcolor = colEq, size = lblSz, text_formatting = text.format_bold))
+
+    // stack texts that sit close together into one label (no overlap)
+    if zY.size() > 0
+        array<int> zo = zY.sort_indices(order.descending)
+        float gap = txtGap * nz(dATR, 0.0)
+        int gi = 0
+        int nz_ = zo.size()
+        while gi < nz_
+            float yTop = zY.get(zo.get(gi))
+            string txt = zS.get(zo.get(gi))
+            int gj = gi + 1
+            while gj < nz_ and zY.get(zo.get(gj - 1)) - zY.get(zo.get(gj)) <= gap
+                txt += "\n" + zS.get(zo.get(gj))
+                gj += 1
+            infoLabels.push(zoneText(zoneX, yTop, txt))
+            gi := gj
+
+// ─── Alerts ─────────────────────────────────────────────────────
+alertcondition(touchNow.get(0), "Liquidity GRAB", "{{ticker}} liquidity GRAB at {{close}}: wick past a level, closed back")
+alertcondition(touchNow.get(1), "Liquidity SWEEP", "{{ticker}} liquidity SWEEP at {{close}}: broke a level and came back (reversal watch)")
