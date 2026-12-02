@@ -1092,3 +1092,56 @@ plot(gmBuyNow ? 1 : 0, "GEX BUY NOW", display = display.data_window)
 plot(gmSellNow ? 1 : 0, "GEX SELL NOW", display = display.data_window)
 alertcondition(gmBuyNow, "GEX BUY NOW", "{{ticker}} GEX BUY NOW at a gamma line ({{close}}): floor held or squeeze")
 alertcondition(gmSellNow, "GEX SELL NOW", "{{ticker}} GEX SELL NOW at a gamma line ({{close}}): ceiling or trap door")
+
+// ════════════════════════════════════════════════════════════════
+// RANGE USED · how much of the average daily range today has already spent
+//   average daily range = mean high-low of the last N completed days (no repaint)
+//   under 50% = the day still has room · 50-80% = getting stretched · 80%+ = spent
+// ════════════════════════════════════════════════════════════════
+grpR    = "Range used table"
+showRng = input.bool(true, "Show Range used table", group = grpR, display = display.none)
+rngPos  = input.string("Bottom right", "Position", ["Top right", "Middle right", "Bottom right", "Top left", "Middle left", "Bottom left", "Top center", "Bottom center"], group = grpR, display = display.none)
+rngLen  = input.int(14, "Average daily range over (days)", 1, 100, group = grpR, display = display.none)
+rngTip  = input.bool(true, "Show the explanation", group = grpR, display = display.none)
+rngSize = input.string("Normal", "Text size", ["Small", "Normal", "Large"], group = grpR, display = display.none)
+
+adrD = request.security(syminfo.tickerid, "D", ta.sma(high - low, rngLen)[1], lookahead = barmerge.lookahead_on)
+var float dayHi = na
+var float dayLo = na
+if ta.change(time("D")) != 0 or na(dayHi)
+    dayHi := high
+    dayLo := low
+else
+    dayHi := math.max(dayHi, high)
+    dayLo := math.min(dayLo, low)
+
+rngPosV = switch rngPos
+    "Top right"     => position.top_right
+    "Middle right"  => position.middle_right
+    "Top left"      => position.top_left
+    "Middle left"   => position.middle_left
+    "Bottom left"   => position.bottom_left
+    "Top center"    => position.top_center
+    "Bottom center" => position.bottom_center
+    => position.bottom_right
+rSz  = rngSize == "Small" ? size.small : rngSize == "Large" ? size.large : size.normal
+rBig = rngSize == "Small" ? size.large : size.huge
+var table rngTbl = table.new(rngPosV, 1, 5, bgcolor = color.new(#131722, 8), frame_color = color.new(#363a45, 0), frame_width = 1)
+if showRng and barstate.islast and timeframe.isintraday
+    float used = dayHi - dayLo
+    float pct  = nz(adrD) > 0 ? used / adrD : na
+    float left = adrD - used
+    color pc   = na(pct) ? color.gray : pct < 0.5 ? #26a69a : pct < 0.8 ? #ff9f1a : #ef5350
+    int filled = na(pct) ? 0 : int(math.round(math.min(pct, 1.0) * 10))
+    string bar = ""
+    for i = 0 to 9
+        bar += i < filled ? "█" : "░"
+    rngTbl.clear(0, 0, 0, 4)
+    rngTbl.cell(0, 0, "Range used", text_color = color.white, text_size = rSz, text_halign = text.align_left, text_formatting = text.format_bold)
+    int r = 1
+    if rngTip
+        rngTbl.cell(0, r, "How much of the average daily range\ntoday has already spent.\nUnder 50% = the day still has room.", text_color = color.silver, text_size = size.small, text_halign = text.align_left)
+        r += 1
+    rngTbl.cell(0, r, na(pct) ? "–" : str.tostring(math.round(pct * 100)) + "%", text_color = pc, text_size = rBig, text_halign = text.align_left, text_formatting = text.format_bold)
+    rngTbl.cell(0, r + 1, bar, text_color = pc, text_size = rSz, text_halign = text.align_left)
+    rngTbl.cell(0, r + 2, str.tostring(used, format.mintick) + " / " + str.tostring(adrD, format.mintick) + "  ·  " + str.tostring(left, format.mintick) + " left", text_color = pc, text_size = rSz, text_halign = text.align_left, text_formatting = text.format_bold)
