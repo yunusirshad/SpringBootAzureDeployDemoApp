@@ -1145,3 +1145,48 @@ if showRng and barstate.islast and timeframe.isintraday
     rngTbl.cell(0, r, na(pct) ? "–" : str.tostring(math.round(pct * 100)) + "%", text_color = pc, text_size = rBig, text_halign = text.align_left, text_formatting = text.format_bold)
     rngTbl.cell(0, r + 1, bar, text_color = pc, text_size = rSz, text_halign = text.align_left)
     rngTbl.cell(0, r + 2, str.tostring(used, format.mintick) + " / " + str.tostring(adrD, format.mintick) + "  ·  " + str.tostring(left, format.mintick) + " left", text_color = pc, text_size = rSz, text_halign = text.align_left, text_formatting = text.format_bold)
+
+// ════════════════════════════════════════════════════════════════
+// EXHAUSTION REVERSAL (order flow)
+//   ▼ a BIG green candle whose buyers piled in at its TOP (footprint: aggressive buys in the top
+//     zone, outnumbering sells), then the NEXT candle makes no higher high and closes red, back
+//     below that top zone → the late buyers are trapped.
+//   ▲ the mirror: sellers piled in at the bottom of a big red candle, next candle green, back above.
+//   Without footprint data a climax-volume candle stands in for "aggressors at the extreme".
+//   A watch area, not a sure reversal: strong closes at the high continue just as often.
+// ════════════════════════════════════════════════════════════════
+grpX     = "Exhaustion reversal (order flow)"
+showExh  = input.bool(true, "Show EXHAUSTION reversal signals", group = grpX, tooltip = "A big candle whose aggressors piled in at its extreme (buyers at the top of a big green candle, sellers at the bottom of a big red one), then the NEXT candle fails to extend and closes back inside the candle, in the opposite colour: the late buyers / sellers are trapped. Fires on the confirming candle's close. Needs footprint data; without it a climax-volume candle stands in. Not a sure reversal: use as a watch area.", display = display.none)
+exhBig   = input.float(1.5, "Big candle = range ≥ × ATR(14)", 0.5, 5.0, 0.1, group = grpX, display = display.none)
+exhTop   = input.float(25.0, "Extreme zone of the candle (% of its range)", 5.0, 50.0, 5.0, group = grpX, display = display.none)
+exhShare = input.float(30.0, "Aggressors in that zone ≥ (% of candle volume)", 5.0, 90.0, 5.0, group = grpX, display = display.none)
+exhDom   = input.float(1.5, "Aggressors outnumber the other side there by ×", 1.0, 5.0, 0.1, group = grpX, display = display.none)
+exhVolX  = input.float(1.5, "No footprint: candle volume ≥ × average (climax)", 1.0, 5.0, 0.1, group = grpX, display = display.none)
+colExhS  = input.color(#e91e63, "EXHAUSTION ▼ (buyers trapped)", group = grpX, display = display.none)
+colExhL  = input.color(#00bcd4, "EXHAUSTION ▲ (sellers trapped)", group = grpX, display = display.none)
+
+xAtr  = ta.atr(14)
+xRng  = high - low
+xZone = exhTop / 100 * xRng
+bool xBig = xRng > 0 and xRng >= exhBig * nz(xAtr)
+[xTb, xTs] = bandOrders(fp, high - xZone, high)
+[xBb, xBs] = bandOrders(fp, low, low + xZone)
+bool xHasFp  = xTb + xTs + xBb + xBs > 0
+bool xClimax = volume >= exhVolX * nz(avgBarVol)
+bool xBullExh = xBig and close > open and (xHasFp ? xTb >= exhShare / 100 * volume and xTb > xTs * exhDom : xClimax)
+bool xBearExh = xBig and close < open and (xHasFp ? xBs >= exhShare / 100 * volume and xBs > xBb * exhDom : xClimax)
+
+bool exhShort = showExh and barstate.isconfirmed and xBullExh[1] and high <= high[1] and close < high[1] - xZone[1] and close < open
+bool exhLong  = showExh and barstate.isconfirmed and xBearExh[1] and low >= low[1] and close > low[1] + xZone[1] and close > open
+
+var array<label> exhLbls = array.new<label>()
+if exhShort
+    exhLbls.push(label.new(bar_index, high, "EXHAUSTION ▼\nbuyers trapped at the top " + str.tostring(high[1], format.mintick) + (xHasFp[1] ? "\ntop buys " + fmtVol(xTb[1]) + " " + unitW + " vs sells " + fmtVol(xTs[1]) : "\nclimax volume") + "\nstop above " + str.tostring(high[1], format.mintick), style = label.style_label_down, color = colExhS, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
+if exhLong
+    exhLbls.push(label.new(bar_index, low, "EXHAUSTION ▲\nsellers trapped at the bottom " + str.tostring(low[1], format.mintick) + (xHasFp[1] ? "\nbottom sells " + fmtVol(xBs[1]) + " " + unitW + " vs buys " + fmtVol(xBb[1]) : "\nclimax volume") + "\nstop below " + str.tostring(low[1], format.mintick), style = label.style_label_up, color = colExhL, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
+if exhLbls.size() > 60
+    exhLbls.shift().delete()
+plot(exhShort ? 1 : 0, "EXHAUSTION short", display = display.data_window)
+plot(exhLong ? 1 : 0, "EXHAUSTION long", display = display.data_window)
+alertcondition(exhShort, "EXHAUSTION reversal ▼", "{{ticker}} EXHAUSTION ▼ at {{close}}: buyers trapped at the top of a big green candle, next candle rejected")
+alertcondition(exhLong, "EXHAUSTION reversal ▲", "{{ticker}} EXHAUSTION ▲ at {{close}}: sellers trapped at the bottom of a big red candle, next candle rejected")
