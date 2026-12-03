@@ -19,8 +19,11 @@
 // 5) COMPOSITE POC (the default main POC): ONE profile built from all five timeframe profiles (yesterday, 5 days,
 //    20 days, 3 months, 1 year) on one price grid. Each profile is scaled so its own POC = 1 (equal weight: no
 //    timeframe drowns the others), then they are added up. The composite POC is the price where the most timeframes
-//    have heavy volume at the same time ("agreement" up to 5/5): the single most powerful balance price. It is
-//    refined on a finer grid around the peak, so it stays precise even though the 1-year range is wide.
+//    have heavy volume at the same time: the single most powerful balance price, refined on a finer grid.
+//    It decays: recent timeframes weigh more (preset), and inside each profile older candles count less (half-life).
+//    ONLY A STRONG composite POC is drawn: weighted agreement >= "Strong at" (default 70%) and not stale (stale = the
+//    last 2 completed sessions both closed more than 1 daily ATR away on the same side: price accepted elsewhere).
+//    Otherwise no line (and no Bull / Bear %); the table says why.
 // 4) Alerts (only two): "Purple zone" (price touches the purple zone core) and "Main POC Price" (price touches the
 //    main POC line).
 indicator("Purple Zones + Volume Profile", shorttitle = "PZ + VP", overlay = true, max_boxes_count = 10, max_labels_count = 10, max_lines_count = 500, max_bars_back = 5000)
@@ -49,6 +52,12 @@ vpThick    = input.int(2, "POC line thickness", minval = 1, maxval = 10, group =
 vpVA       = input.int(70, "Value area % (table only)", minval = 5, maxval = 95, group = gVP, display = display.none)
 vpPocColor = input.color(#8b0000, "POC color", group = gVP, display = display.none)
 cpBins     = input.int(300, "Composite POC: price rows", minval = 100, maxval = 600, group = gVP, display = display.none)
+cpPreset   = input.string("Day trading", "Composite POC: timeframe weights", options = ["Day trading", "Swing", "Equal"], group = gVP, display = display.none, tooltip = "Day trading: 1D 1.0 · 5D 1.0 · 20D 0.75 · 3M 0.5 · 1Y 0.25. Swing: 1D 0.5 · 5D 1.0 · 20D 1.0 · 3M 0.75 · 1Y 0.5. Equal: all 1.")
+cpStrong   = input.int(70, "Composite POC: strong at (% weighted agreement)", minval = 30, maxval = 100, group = gVP, display = display.none)
+cpHlSess   = input.float(3, "Decay: half-life of the 5D / 20D profiles (sessions)", minval = 0, maxval = 50, step = 0.5, group = gVP, display = display.none, tooltip = "0 = no decay")
+cpHl3M     = input.int(20, "Decay: half-life of the 3M profile (days)", minval = 0, maxval = 200, group = gVP, display = display.none)
+cpHl1Y     = input.int(60, "Decay: half-life of the 1Y profile (days)", minval = 0, maxval = 500, group = gVP, display = display.none)
+cpStale    = input.bool(true, "Hide it when stale (2 closes more than 1 daily ATR away)", group = gVP, display = display.none)
 
 // ---- inputs: table -----------------------------------------------------------------------------------------------
 gT         = "Table"
@@ -89,7 +98,7 @@ grow(array<float> vols, int p, float target) =>
     [a, z]
 
 // ---- the profile of `n` bars starting `off` bars back, in the current (requested) timeframe --------------------
-profile(int off, int n) =>
+profile(int off, int n, float hl) =>
     float poc = na
     float zlo = na
     float zhi = na
@@ -105,14 +114,17 @@ profile(int off, int n) =>
         if hi > lo
             float step = (hi - lo) / nBins
             vols = array.new<float>(nBins, 0.0)
+            dvols = array.new<float>(nBins, 0.0)          // the same volume, decayed by age (composite POC only)
             float total = 0.0
             for i = off to off + n - 1
                 float v = nz(volume[i]) > 0 ? volume[i] : 1.0
                 int a = math.max(0, math.min(nBins - 1, int(math.floor((low[i] - lo) / step))))
                 int z = math.max(a, math.min(nBins - 1, int(math.floor((high[i] - lo) / step))))
                 float each = v / (z - a + 1)
+                float dw = hl > 0 ? math.pow(0.5, (i - off) / hl) : 1.0
                 for k = a to z
                     vols.set(k, vols.get(k) + each)
+                    dvols.set(k, dvols.get(k) + each * dw)
                 total += v
             int p = vols.indexof(vols.max())
             [a2, z2] = grow(vols, p, total * share)
@@ -121,7 +133,7 @@ profile(int off, int n) =>
             zhi := lo + (z2 + 1) * step
             pLo := lo
             pStep := step
-            pVols := vols
+            pVols := dvols
     [poc, zlo, zhi, pLo, pStep, pVols]
 
 // daily profiles: 3 months and 1 year. Today's daily bar is skipped while it is still forming.
@@ -134,8 +146,8 @@ dailyProfiles() =>
     // daily bars of the last 7 days as well (a few bars only, so it stays fast)
     if barstate.islast or timenow - time < 7 * 86400000
         int off = time_close < timenow ? 0 : 1
-        [d, e, f, d1, d2, d3] = profile(off, 63)
-        [g, h, k, g1, g2, g3] = profile(off, 252)
+        [d, e, f, d1, d2, d3] = profile(off, 63, cpHl3M)
+        [g, h, k, g1, g2, g3] = profile(off, 252, cpHl1Y)
         p2 := d, l2 := e, h2 := f, o2 := d1, s2 := d2, v2 := d3
         p3 := g, l3 := h, h3 := k, o3 := g1, s3 := g2, v3 := g3
     [p2, l2, h2, p3, l3, h3, o2, s2, v2, o3, s3, v3]
@@ -160,24 +172,28 @@ intradayProfiles() =>
         int endStart = sessionOver ? bar_index + 1 : starts.get(n - 1)   // the first bar NOT used
         int k0 = sessionOver ? n : n - 1                                 // sessions before endStart
         int off = bar_index - endStart + 1
+        float hlB = k0 >= 1 ? cpHlSess * (endStart - starts.get(k0 - 1)) : 0.0   // half-life in bars (one session = yesterday's bars)
         if k0 >= 1
-            [a, b, c, a1, a2, a3] = profile(off, endStart - starts.get(k0 - 1))
+            [a, b, c, a1, a2, a3] = profile(off, endStart - starts.get(k0 - 1), 0.0)
             p1 := a, l1 := b, h1 := c, o1 := a1, s1 := a2, v1 := a3
         if k0 >= 5
-            [d, e, f, d1, d2, d3] = profile(off, endStart - starts.get(k0 - 5))
+            [d, e, f, d1, d2, d3] = profile(off, endStart - starts.get(k0 - 5), hlB)
             p2 := d, l2 := e, h2 := f, o2 := d1, s2 := d2, v2 := d3
         if k0 >= 20
-            [g, h, k, g1, g2, g3] = profile(off, endStart - starts.get(k0 - 20))
+            [g, h, k, g1, g2, g3] = profile(off, endStart - starts.get(k0 - 20), hlB)
             p3 := g, l3 := h, h3 := k, o3 := g1, s3 := g2, v3 := g3
     [p1, l1, h1, p2, l2, h2, p3, l3, h3, o1, s1, v1, o2, s2, v2, o3, s3, v3]
 
 [dP63, dL63, dH63, dP252, dL252, dH252, dO63, dS63, dV63, dO252, dS252, dV252] = request.security(syminfo.tickerid, "D", dailyProfiles(), lookahead = barmerge.lookahead_off)
 [iPy, iLy, iHy, iP5, iL5, iH5, iP20, iL20, iH20, iOy, iSy, iVy, iO5, iS5, iV5, iO20, iS20, iV20] = request.security(syminfo.tickerid, "5", intradayProfiles(), lookahead = barmerge.lookahead_off)
 
+// last two completed daily closes and the daily ATR, for the "stale" check
+[cpC1, cpC2, cpAtr] = request.security(syminfo.tickerid, "D", [close[1], close[2], ta.atr(14)[1]], lookahead = barmerge.lookahead_on)
+
 // ---- composite profile: each timeframe's profile scaled so its own POC row = 1, added up on one price grid -------
 // A grid row's value = the sum over timeframes of "how heavy is this price in that timeframe" (0..1 each), so the
 // composite POC is where the most timeframes have heavy volume at the same price (max = number of timeframes).
-addShape(array<float> grid, float gLo, float gStep, float lo, float step, array<float> vols) =>
+addShape(array<float> grid, float gLo, float gStep, float lo, float step, array<float> vols, float w) =>
     if not na(vols) and not na(lo) and step > 0
         float vmax = vols.max()
         int nb = vols.size()
@@ -186,7 +202,7 @@ addShape(array<float> grid, float gLo, float gStep, float lo, float step, array<
                 float c = gLo + (g + 0.5) * gStep
                 int k = int(math.floor((c - lo) / step))
                 if k >= 0 and k < nb
-                    grid.set(g, grid.get(g) + vols.get(k) / vmax)
+                    grid.set(g, grid.get(g) + w * vols.get(k) / vmax)
     grid.size()
 
 // one timeframe's profile: bottom price, row height, volume per row
@@ -194,6 +210,7 @@ type Prof
     float        lo
     float        step
     array<float> vols
+    float        w = 1.0
 
 // composite POC: coarse pass over the whole range, then a fine pass around the peak. Returns [price, agreement]
 compositePoc(array<Prof> ps) =>
@@ -209,17 +226,20 @@ compositePoc(array<Prof> ps) =>
         float gStep = (gHi - gLo) / cpBins
         grid = array.new<float>(cpBins, 0.0)
         for q in ps
-            addShape(grid, gLo, gStep, q.lo, q.step, q.vols)
+            addShape(grid, gLo, gStep, q.lo, q.step, q.vols, q.w)
         int pk = grid.indexof(grid.max())
         // fine pass: 100 rows over the peak row and 3 rows each side
         float fLo = gLo + math.max(0, pk - 3) * gStep
         float fStep = (math.min(cpBins, pk + 4) - math.max(0, pk - 3)) * gStep / 100
         fine = array.new<float>(100, 0.0)
         for q in ps
-            addShape(fine, fLo, fStep, q.lo, q.step, q.vols)
+            addShape(fine, fLo, fStep, q.lo, q.step, q.vols, q.w)
         int fk = fine.indexof(fine.max())
         cpoc := fLo + (fk + 0.5) * fStep
-        agree := fine.max()
+        float wTot = 0.0
+        for q in ps
+            wTot += q.w
+        agree := wTot > 0 ? fine.max() / wTot * 100 : na      // weighted agreement, % of the total weight
     [cpoc, agree]
 
 // ---- bull % / bear % votes (every bar; the POC vote is added on the last bar) -----------------------------------
@@ -426,32 +446,37 @@ if barstate.islast
         tags.push(label.new(left, sHi, "Purple zone ×" + str.tostring(sScore) + " · " + zWho.get(best), style = label.style_label_lower_left, color = color.new(zoneColor, 100), textcolor = zoneColor, size = size.small))
 
     // -- the composite POC: all five timeframe profiles on one grid, each weighted equally --
+    // weights by preset: 1D, 5D, 20D, 3M, 1Y
+    cpW = cpPreset == "Swing" ? array.from(0.5, 1.0, 1.0, 0.75, 0.5) : cpPreset == "Equal" ? array.from(1.0, 1.0, 1.0, 1.0, 1.0) : array.from(1.0, 1.0, 0.75, 0.5, 0.25)
     cProfs = array.new<Prof>()
     cWho2 = array.new<string>()
     if useIntra and not na(iVy)
-        cProfs.push(Prof.new(iOy, iSy, iVy)), cWho2.push("1D")
+        cProfs.push(Prof.new(iOy, iSy, iVy, cpW.get(0))), cWho2.push("1D")
     if useIntra and not na(iV5)
-        cProfs.push(Prof.new(iO5, iS5, iV5)), cWho2.push("5D")
+        cProfs.push(Prof.new(iO5, iS5, iV5, cpW.get(1))), cWho2.push("5D")
     if useIntra and not na(iV20)
-        cProfs.push(Prof.new(iO20, iS20, iV20)), cWho2.push("20D")
+        cProfs.push(Prof.new(iO20, iS20, iV20, cpW.get(2))), cWho2.push("20D")
     if not na(dV63)
-        cProfs.push(Prof.new(dO63, dS63, dV63)), cWho2.push("3M")
+        cProfs.push(Prof.new(dO63, dS63, dV63, cpW.get(3))), cWho2.push("3M")
     if not na(dV252)
-        cProfs.push(Prof.new(dO252, dS252, dV252)), cWho2.push("1Y")
+        cProfs.push(Prof.new(dO252, dS252, dV252, cpW.get(4))), cWho2.push("1Y")
     [compPoc, compAgree] = compositePoc(cProfs)
+    // stale: the last 2 completed sessions both closed more than 1 daily ATR away, on the same side
+    bool cpIsStale = not na(compPoc) and not na(cpAtr) and ((cpC1 - compPoc > cpAtr and cpC2 - compPoc > cpAtr) or (compPoc - cpC1 > cpAtr and compPoc - cpC2 > cpAtr))
+    bool cpIsStrong = not na(compAgree) and compAgree >= cpStrong and not (cpStale and cpIsStale)
+    string cpWhy = na(compPoc) ? "no profiles yet" : cpStale and cpIsStale ? "stale: price accepted away (" + str.tostring(compPoc, format.mintick) + ")" : "not strong: " + str.tostring(compAgree, "#") + "% agreement (" + str.tostring(compPoc, format.mintick) + ")"
 
     // -- the main POC: from the source picked in the settings --
     int xR = bar_index + vpOffset
     bool fromChart = false
     switch pocSrc
         "Composite (all timeframes)" =>
-            if not na(compPoc)
+            // only a STRONG composite POC: otherwise no line, the table says why
+            if cpIsStrong
                 mainPoc := compPoc
-                mainName := "composite " + array.join(cWho2, "+") + " · agreement " + str.tostring(compAgree, "#.#") + "/" + str.tostring(cProfs.size())
+                mainName := "composite " + array.join(cWho2, "+") + " · STRONG " + str.tostring(compAgree, "#") + "%"
             else
-                mainPoc := vpPocPrice
-                mainName := "chart"
-                fromChart := true
+                mainName := "composite: " + cpWhy
         "Combined (purple zone core)" =>
             if best >= 0
                 mainPoc := (sCoreLo + sCoreHi) / 2
@@ -495,7 +520,7 @@ if barstate.islast
         int xL = fromChart ? bar_index - vN + 1 : left
         // with Bull / Bear % on, the POC line runs on to the texts at the right end
         vpDrawn.push(line.new(xL, mainPoc, ubShow ? math.max(xR, bar_index + ubX + 6) : xR, mainPoc, color = vpPocColor, width = vpThick))
-        tags.push(label.new(xR, mainPoc, (pocSrc == "Composite (all timeframes)" and not fromChart ? "COMPOSITE POC: " : "POC: ") + str.tostring(mainPoc, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
+        tags.push(label.new(xR, mainPoc, (pocSrc == "Composite (all timeframes)" ? "STRONG COMPOSITE POC: " : "POC: ") + str.tostring(mainPoc, format.mintick), style = label.style_label_left, color = vpPocColor, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
 
     // -- Bull % above / Bear % below the main POC (live) --
     ubLblBull.delete()
@@ -530,6 +555,9 @@ if barstate.islast
         else
             tbl.cell(0, 0, "Purple zone", text_color = color.white, text_size = tsz, bgcolor = zoneColor, text_halign = text.align_left)
             tbl.cell(1, 0, "None: fewer than " + str.tostring(minScore) + " timeframes agree", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+        if na(mainPoc) and mainName != ""
+            tbl.cell(0, 5, "POC", text_color = tableText, text_size = tsz, text_halign = text.align_left)
+            tbl.cell(1, 5, "none drawn · " + mainName, text_color = color.gray, text_size = tsz, text_halign = text.align_left)
         if not na(mainPoc)
             string pocWhere = best >= 0 and mainPoc >= sLo and mainPoc <= sHi ? ", inside the purple zone" : ""
             tbl.cell(0, 5, "POC", text_color = tableText, text_size = tsz, text_halign = text.align_left)
