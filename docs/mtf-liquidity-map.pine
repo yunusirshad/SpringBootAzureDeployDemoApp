@@ -1,5 +1,5 @@
 //@version=6
-indicator("MTF Liquidity Map + Absorption + Orders", "MTF Liq Abs", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 400)
+indicator("MTF Liquidity Map + Absorption + Orders", "LIQ", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 400)
 
 // ════════════════════════════════════════════════════════════════
 // MTF Liquidity Map + Absorption — every level is sourced from a FIXED
@@ -31,6 +31,8 @@ indicator("MTF Liquidity Map + Absorption + Orders", "MTF Liq Abs", overlay = tr
 //   back) multiplies its strength — stops are still there and growing.
 // Depth is measured with highs/lows, so % is the same on any chart TF.
 // Proxy only: Pine has no Level 2 / real resting-order data.
+//
+// Alerts (only four): Buy-side liquidity zone, Sell-side liquidity zone, EQH, EQL.
 // ════════════════════════════════════════════════════════════════
 
 // ─── Inputs ─────────────────────────────────────────────────────
@@ -56,11 +58,7 @@ leftKey   = input.color(color.new(#ff9f1a, 70), "Left part (key levels)", group 
 leftHeat  = input.color(color.new(#2f3cff, 60), "Left part (heatmap)", group = grpA, display = display.none)
 showHeatLbl = input.bool(true, "Label touched heatmap levels", group = grpA, display = display.none)
 
-grpT      = "Absorption table"
-showTable = input.bool(true, "Show absorption table", group = grpT, display = display.none)
-tblPos    = input.string("Top right", "Position", ["Top right", "Bottom right", "Top left", "Bottom left", "Middle right"], group = grpT, display = display.none)
-tblSize   = input.string("Small", "Text size", ["Tiny", "Small", "Normal", "Large"], group = grpT, display = display.none)
-tblHeat   = input.int(3, "Nearest heatmap levels above / below", 0, 8, group = grpT, display = display.none)
+grpT      = "Zone text"
 lblSize   = input.string("Normal", "Chart label size", ["Small", "Normal", "Large"], group = grpT, display = display.none)
 showZoneLbl = input.bool(true, "Absorbed / Left / Taken text above each zone", group = grpT, display = display.none)
 zoneLblOff  = input.int(8, "Zone text: bars right of last candle", -300, 300, group = grpT, display = display.none)
@@ -72,7 +70,7 @@ grpO      = "Orders (footprint · Premium)"
 useOrders = input.bool(true, "Count real executed orders in each zone", group = grpO, tooltip = "Uses TradingView footprint data (request.footprint). Buy orders = trades at the ask, sell orders = trades at the bid, counted only inside each liquidity band after the level formed.", display = display.none)
 fpTicks   = input.int(4, "Footprint ticks per row", 1, 500, group = grpO, tooltip = "Row height = ticks × minimum tick. NQ 4 = 1 pt; a $0.01 stock 4 = $0.04. Smaller = more precise band edges, heavier.", display = display.none)
 
-grpS2     = "WATCH LONG / WATCH EXIT alerts"
+grpS2     = "WATCH LONG / WATCH EXIT labels"
 showSig   = input.bool(true, "Show WATCH LONG / WATCH EXIT labels", group = grpS2, tooltip = "Areas to WATCH, not trade signals (backtests showed no edge as automatic entries).\nWATCH EXIT: buy-side zone hit by heavy BUY orders, price closes back below the level (sellers absorbed the buying).\nWATCH LONG: sell-side zone hit by heavy SELL orders, price closes back above the level (buyers absorbed the selling) — wait for your own confirmation.\nNeeds the Orders (footprint) option on. Fires once per level, on a closed bar.", display = display.none)
 heavyMult = input.float(0.5, "Heavy = zone orders on the bar ≥ × average bar volume", 0.05, 10.0, 0.05, group = grpS2, display = display.none)
 domRatio  = input.float(1.2, "Aggressors must outnumber the other side by ×", 1.0, 5.0, 0.1, group = grpS2, display = display.none)
@@ -129,6 +127,14 @@ colGrab   = input.color(#ff9f1a, "GRAB", group = grpTch, display = display.none)
 colSweep  = input.color(#9c27b0, "SWEEP", group = grpTch, display = display.none)
 colRunUp  = input.color(#089981, "RUN up (through a high)", group = grpTch, display = display.none)
 colRunDn  = input.color(#f23645, "RUN down (through a low)", group = grpTch, display = display.none)
+
+grpF       = "Fresh liquidity only (high-probability absorb)"
+freshOn    = input.bool(true, "Show only FRESH Solid / Strong liquidity", group = grpF, tooltip = "Hides every level that is not worth waiting for: already partly eaten, already grabbed, decayed, or too far from price to be reached. Hidden levels are still tracked and come back when they qualify (e.g. price moves closer).", display = display.none)
+maxAbsPct  = input.float(0.0, "Max already absorbed (%)", 0.0, 99.0, 5.0, group = grpF, tooltip = "0 = untouched only: no wick has entered the stop band yet, so all the resting stops are still there.", display = display.none)
+noGrabbed  = input.bool(true, "Hide levels already grabbed / swept", group = grpF, tooltip = "Once a GRAB or a close past the level happened, part of the stops are gone: no longer fresh.", display = display.none)
+reachAtr   = input.float(1.5, "Only within (× daily ATR) of price", 0.1, 10.0, 0.1, group = grpF, tooltip = "Liquidity price can realistically reach today. 1.5 = within one and a half average daily ranges.", display = display.none)
+heatMaxAgeHL = input.float(1.0, "HTF swings: max age (× half-life)", 0.1, 10.0, 0.1, group = grpF, tooltip = "1 = the level has lost less than half its strength to time decay. Lower = fresher only.", display = display.none)
+eqMaxAgeH  = input.float(72.0, "EQH / EQL: newest touch no older than (hours)", 1.0, 2000.0, 1.0, group = grpF, display = display.none)
 
 // ─── Shared ─────────────────────────────────────────────────────
 chartSec   = timeframe.in_seconds()
@@ -353,7 +359,8 @@ updKey(Key k, float p, int t, bool on, footprint f) =>
             if not na(k.ln)
                 k.ln.delete()
                 k.lb.delete()
-            k.ln := line.new(k.x1, p, time, p, xloc = xloc.bar_time, extend = extend.right, color = keyCol, width = 2)
+            // second point one bar to the right: a zero-length line with extend.right draws VERTICAL
+            k.ln := line.new(k.x1, p, k.x1 + ms, p, xloc = xloc.bar_time, extend = extend.right, color = keyCol, width = 2)
             k.lb := label.new(labelX, p, k.name, xloc = xloc.bar_time, style = label.style_label_left, color = lblBg, textcolor = keyCol, size = lblSz)
         if not k.taken and touchKeys
             k.touchMask := touchMark(k.side, p, k.name, k.touchMask)
@@ -445,16 +452,34 @@ array<float> kPrice = array.from(pdH, pdL, pwH, pwL, pmH, pmL, nyH, nyL, prH, pr
 array<int>   kTime  = array.from(pdT, pdT, pwT, pwT, pmT, pmT, nyT, nyT, prT, prT)
 array<bool>  kOn    = array.from(showD and chartSec <= 86400, showD and chartSec <= 86400, showW and chartSec <= 604800, showW and chartSec <= 604800, showM, showM, nyHOn, nyLOn, showPre and intraday, showPre and intraday)
 
+// Level within reach of price (× daily ATR)
+inReach(float p) =>
+    na(dATR) or math.abs(p - close) <= reachAtr * dATR
+
+// Fresh key level: untouched enough, not grabbed / closed past, in reach
+keyFresh(Key k) =>
+    float a = absorbedOf(k.side, k.price, k.w, k.deepest)
+    not k.taken and a * 100 <= maxAbsPct and not (noGrabbed and (k.grabbed or k.touchMask >= 4)) and inReach(k.price)
+
 bool keyTaken = false
 bool keyGrab  = false
 bool sigExit  = false
 bool sigEnter = false
+// alerts: price reaches a visible, untouched liquidity zone (first touch only)
+bool bslHit   = false
+bool sslHit   = false
 for [i, k] in keys
+    bool wasFresh = kOn.get(i) and not na(k.price) and k.price == kPrice.get(i) and na(k.deepest) and not k.taken and (not freshOn or keyFresh(k))
     [tk, gb, ex, en] = updKey(k, kPrice.get(i), kTime.get(i), kOn.get(i), fp)
     sigExit  := sigExit or ex
     sigEnter := sigEnter or en
     keyTaken := keyTaken or tk
     keyGrab  := keyGrab or gb
+    if wasFresh and not na(k.deepest)
+        if k.side == 1
+            bslHit := true
+        else
+            sslHit := true
 
 // ════════════════════════════════════════════════════════════════
 // LAYER 2 · HTF SWING HEATMAP
@@ -484,8 +509,14 @@ var array<box>   takenBoxes  = array.new<box>()
 colorFor(float inten) =>
     color.from_gradient(math.min(inten, hotAt), 0.0, hotAt, colLo, colHi)
 
+// Fresh HTF swing: Solid+ now (after decay), not decayed past the limit, untouched enough, not grabbed, in reach
+heatFresh(Level l) =>
+    float a   = absorbedOf(l.side, l.price, l.w, l.deepest)
+    float age = (time - l.x1) / 3600000.0
+    l.intensity >= weakBelow and age <= heatMaxAgeHL * halfLifeH and a * 100 <= maxAbsPct and not (noGrabbed and (l.grabbed or l.touchMask >= 4)) and inReach(l.price)
+
 isWeak(Level l) =>
-    hideWeak and l.intensity < weakBelow
+    (hideWeak and l.intensity < weakBelow) or (freshOn and not heatFresh(l))
 
 haloOf(color c) =>
     color.new(c, 100 - (100 - color.t(c)) * 0.3)
@@ -526,8 +557,8 @@ addLevel(float price, float inten, int side, int t) =>
                 break
     if not merged
         color c   = colorFor(inten)
-        line halo = glow ? line.new(t, price, time, price, xloc = xloc.bar_time, extend = extend.right, color = haloOf(c), width = 8) : na
-        line core = line.new(t, price, time, price, xloc = xloc.bar_time, extend = extend.right, color = c, width = 2)
+        line halo = glow ? line.new(t, price, t + ms, price, xloc = xloc.bar_time, extend = extend.right, color = haloOf(c), width = 8) : na
+        line core = line.new(t, price, t + ms, price, xloc = xloc.bar_time, extend = extend.right, color = c, width = 2)
         levels.push(Level.new(price, inten, side, bandW, na, t, false, core, halo))
         if levels.size() > maxLevels
             int   wi = 0
@@ -559,12 +590,19 @@ int n = levels.size()
 if n > 0
     for i = n - 1 to 0
         Level l = levels.get(i)
+        // visible and untouched before this bar → a first touch now fires the liquidity zone alert
+        bool visBefore = not isWeak(l) and na(l.deepest)
         l.intensity *= decay
         if touchHeat and not isWeak(l)
             l.touchMask := touchMark(l.side, l.price, heatStrength(l.intensity) + " " + str.tostring(l.intensity, "#.#") + "×", l.touchMask)
         bool into = l.side == 1 ? high > l.price : low < l.price
         bool done = false
         if into
+            if visBefore
+                if l.side == 1
+                    bslHit := true
+                else
+                    sslHit := true
             l.deepest := l.side == 1 ? math.max(nz(l.deepest, high), high) : math.min(nz(l.deepest, low), low)
             float hb = 0.0
             float hs = 0.0
@@ -654,6 +692,7 @@ type EqLv
     string name
     int    x1
     int    touchMask = 0
+    int    lastT     = na
 
 var array<Sw>   swHi = array.new<Sw>()
 var array<Sw>   swLo = array.new<Sw>()
@@ -662,10 +701,23 @@ float eqPH = ta.pivothigh(high, eqLen, eqLen)
 float eqPL = ta.pivotlow(low, eqLen, eqLen)
 float eqTolP = eqTol * nz(dATR, ta.atr(14) * 5)
 
-// 1 · touch labels on the EQ levels as they stood before this bar
-if showEq and touchEq
+// An EQ level drawn on the chart (same filter as the drawing on the last bar)
+eqVisible(EqLv e) =>
+    not freshOn or (inReach(e.price) and not (noGrabbed and e.touchMask > 0) and (time - e.lastT) / 3600000.0 <= eqMaxAgeH)
+
+// 1 · EQH / EQL alerts + touch labels on the EQ levels as they stood before this bar
+bool eqhHit = false
+bool eqlHit = false
+if showEq
     for e in eqLvls
-        e.touchMask := touchMark(e.side, e.price, e.name, e.touchMask)
+        bool hit = e.side == 1 ? high >= e.price : low <= e.price
+        if hit and eqVisible(e)
+            if e.side == 1
+                eqhHit := true
+            else
+                eqlHit := true
+        if touchEq
+            e.touchMask := touchMark(e.side, e.price, e.name, e.touchMask)
 
 // 2 · swings: drop the ones traded through, add new ones from every timeframe
 addSw(array<Sw> arr, float p, int t, int sec, string tf) =>
@@ -743,6 +795,7 @@ eqBuild(array<Sw> sw, int side, float tol, array<float> ps, array<string> ns, ar
                     ps.push(side == 1 ? pr.get(idx.get(j)) : pr.get(idx.get(i)))
                     ns.push((side == 1 ? "EQH ×" : "EQL ×") + str.tostring(touches) + " (" + tfs + ") " + (strong ? "Strong" : "Solid"))
                     xs.push(ts.min())
+                    xs.push(ts.max())
             i := j + 1
     ps.size()
 
@@ -763,7 +816,7 @@ if showEq
             if e.side == side and math.abs(e.price - p) <= eqTolP
                 mask := e.touchMask
                 break
-        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(k), mask))
+        fresh.push(EqLv.new(p, side, nN.get(k), nX.get(2 * k), mask, nX.get(2 * k + 1)))
     eqLvls := fresh
 
 var array<line>  eqLines = array.new<line>()
@@ -777,7 +830,9 @@ if barstate.islast
     eqLbls.clear()
     if showEq
         for e in eqLvls
-            eqLines.push(line.new(e.x1, e.price, time, e.price, xloc = xloc.bar_time, extend = extend.right, color = colEq, width = str.contains(e.name, "Strong") ? 3 : 2))
+            if not eqVisible(e)
+                continue
+            eqLines.push(line.new(e.x1, e.price, e.x1 + ms, e.price, xloc = xloc.bar_time, extend = extend.right, color = colEq, width = str.contains(e.name, "Strong") ? 3 : 2))
             eqLbls.push(label.new(time + (zoneLblOff + 2) * ms, e.price, e.name + " " + str.tostring(e.price, format.mintick), xloc = xloc.bar_time, style = label.style_label_left, color = noCol, textcolor = colEq, size = lblSz, text_formatting = text.format_bold))
 
 // ─── SWEEP or RUN: decide the breaks being tracked ──────────────
@@ -819,7 +874,14 @@ if barstate.islast
                     drawBand(bandBoxes, k.side, k.price, k.w, 1.0, k.x1, nz(k.takenT, time), leftKey)
                     if showZoneLbl
                         infoLabels.push(zoneText(nz(k.takenT, time), top, k.name + "  TAKEN  ·  Absorbed 100% | Left 0%"))
+            else if freshOn and not keyFresh(k)
+                // not fresh: hide line and label, keep tracking
+                k.ln.set_color(noCol)
+                k.lb.set_text("")
+                k.lb.set_color(noCol)
             else
+                k.ln.set_color(keyCol)
+                k.lb.set_color(lblBg)
                 float a = absorbedOf(k.side, k.price, k.w, k.deepest)
                 if bandsOn and (bandsAll or not na(k.deepest))
                     drawBand(bandBoxes, k.side, k.price, k.w, a, k.x1, labelX, leftKey)
@@ -882,134 +944,23 @@ if barstate.islast
                 box tb = takenBoxes.get(j)
                 infoLabels.push(zoneText(tb.get_right(), tb.get_top(), "TAKEN  ·  Absorbed 100% | Left 0%"))
 
-
-// ─── Absorption table (always on screen) ────────────────────────
-tPos = tblPos == "Top right" ? position.top_right : tblPos == "Bottom right" ? position.bottom_right : tblPos == "Top left" ? position.top_left : tblPos == "Bottom left" ? position.bottom_left : position.middle_right
-tSz  = tblSize == "Tiny" ? size.tiny : tblSize == "Large" ? size.large : tblSize == "Normal" ? size.normal : size.small
-var table tbl = table.new(tPos, 10, 40, bgcolor = color.new(#131722, 10), border_color = color.new(#363a45, 0), border_width = 1, frame_color = color.new(#363a45, 0), frame_width = 1)
-
-cell(int c, int r, string t, color tc) =>
-    tbl.cell(c, r, t, text_color = tc, text_size = tSz, text_halign = c == 0 ? text.align_left : text.align_right)
-
-statusOf(bool taken, bool grabbed, float a, bool absorbing) =>
-    taken ? "TAKEN" : absorbing ? "ABSORBED" : grabbed ? "GRAB" : a > 0 ? "Partial" : "Untouched"
-
-statusCol(string st) =>
-    st == "TAKEN" ? color.gray : st == "ABSORBED" ? #ff5252 : st == "GRAB" ? #ff9f1a : st == "Partial" ? #ffd600 : #26a69a
-
-if showTable and barstate.islast
-    tbl.clear(0, 0, 9, 39)
-    color hd = color.new(#d1d4dc, 0)
-    cell(0, 0, "Level", hd)
-    cell(1, 0, "Side", hd)
-    cell(2, 0, "Price", hd)
-    cell(3, 0, "Strength", hd)
-    cell(4, 0, "Absorbed", hd)
-    cell(5, 0, "Left", hd)
-    cell(6, 0, "Buy " + unitW, hd)
-    cell(7, 0, "Sell " + unitW, hd)
-    cell(8, 0, "Δ", hd)
-    cell(9, 0, "Status", hd)
-    int row = 1
-    // key levels, highest price first
-    array<float> kp = array.new<float>()
-    for k in keys
-        kp.push(nz(k.price, -1e12))
-    array<int> kOrd = kp.sort_indices(order.descending)
-    for idx in kOrd
-        Key k = keys.get(idx)
-        if not na(k.price) and not (hideTaken and k.taken)
-            float a  = k.taken ? 1.0 : absorbedOf(k.side, k.price, k.w, k.deepest)
-            string st = statusOf(k.taken, k.grabbed, a, isAbsorbing(k.side, k.ordB, k.ordS, k.taken))
-            color tc = k.taken ? color.gray : keyCol
-            cell(0, row, k.name, tc)
-            cell(1, row, sideShort(k.side), sideCol(k.side))
-            cell(2, row, str.tostring(k.price, format.mintick), tc)
-            cell(3, row, keyStrength(k.name) + ageTests(k.x1, k.tests), tc)
-            cell(4, row, fmtPct(a), a > 0 ? absCol : color.gray)
-            cell(5, row, fmtPct(1 - a), tc)
-            cell(6, row, useOrders ? fmtVol(k.ordB) : "–", #26a69a)
-            cell(7, row, useOrders ? fmtVol(k.ordS) : "–", #ef5350)
-            cell(8, row, useOrders ? fmtDelta(k.ordB - k.ordS) : "–", k.ordB - k.ordS >= 0 ? #26a69a : #ef5350)
-            cell(9, row, st, statusCol(st))
-            row += 1
-    // nearest heatmap levels above and below price
-    if tblHeat > 0 and levels.size() > 0
-        array<float> above = array.new<float>()
-        array<float> below = array.new<float>()
-        for l in levels
-            if not isWeak(l)
-                if l.price >= close
-                    above.push(l.price)
-                else
-                    below.push(l.price)
-        above.sort(order.ascending)
-        below.sort(order.descending)
-        array<float> pickP = array.new<float>()
-        for i = 0 to math.min(tblHeat, above.size()) - 1
-            if above.size() > 0
-                pickP.push(above.get(i))
-        for i = 0 to math.min(tblHeat, below.size()) - 1
-            if below.size() > 0
-                pickP.push(below.get(i))
-        pickP.sort(order.descending)
-        if pickP.size() > 0
-            cell(0, row, "Heatmap", hd)
-            row += 1
-            for pp in pickP
-                for l in levels
-                    if l.price == pp and row < 40 and not isWeak(l)
-                        float a  = absorbedOf(l.side, l.price, l.w, l.deepest)
-                        string st = statusOf(false, l.grabbed, a, isAbsorbing(l.side, l.ordB, l.ordS, false))
-                        color hc = color.new(#8a96ff, 0)
-                        cell(0, row, (l.side == 1 ? "▲ Swing high" : "▼ Swing low"), hc)
-                        cell(1, row, sideShort(l.side), sideCol(l.side))
-                        cell(2, row, str.tostring(l.price, format.mintick), hc)
-                        cell(3, row, str.tostring(l.intensity, "#.#") + "× " + heatStrength(l.intensity) + ageTests(l.x1, l.tests), hc)
-                        cell(4, row, fmtPct(a), a > 0 ? absCol : color.gray)
-                        cell(5, row, fmtPct(1 - a), hc)
-                        cell(6, row, useOrders ? fmtVol(l.ordB) : "–", #26a69a)
-                        cell(7, row, useOrders ? fmtVol(l.ordS) : "–", #ef5350)
-                        cell(8, row, useOrders ? fmtDelta(l.ordB - l.ordS) : "–", l.ordB - l.ordS >= 0 ? #26a69a : #ef5350)
-                        cell(9, row, st, statusCol(st))
-                        row += 1
-                        break
-
-// ─── Alerts ─────────────────────────────────────────────────────
-alertcondition(sigEnter, "WATCH LONG — sell-side absorbed", "MTF Liq WATCH LONG: heavy sell orders absorbed at sell-side liquidity on {{ticker}} at {{close}} — check for confirmation")
-alertcondition(sigExit, "WATCH EXIT — buy-side absorbed", "MTF Liq WATCH EXIT: heavy buy orders absorbed at buy-side liquidity on {{ticker}} at {{close}} — consider taking profit")
-alertcondition(keyGrab, "Key level liquidity GRAB", "MTF Liq: key level (PDH/PDL/NY/premarket…) swept and rejected on {{ticker}} at {{close}}")
-alertcondition(keyTaken, "Key level TAKEN", "MTF Liq: key level liquidity fully taken on {{ticker}} at {{close}}")
-alertcondition(heatGrab, "Strong HTF liquidity GRAB", "MTF Liq: strong HTF level swept and rejected on {{ticker}} at {{close}}")
-alertcondition(heatTaken, "Strong HTF liquidity TAKEN", "MTF Liq: strong HTF level fully taken on {{ticker}} at {{close}}")
-alertcondition(touchNow.get(0), "Liquidity GRAB", "MTF Liq GRAB on {{ticker}} at {{close}}: wick into the stop band, closed back")
-alertcondition(touchNow.get(1), "Liquidity SWEEP", "MTF Liq SWEEP on {{ticker}} at {{close}}: broke a level and came back (stops swept, reversal watch)")
-alertcondition(touchNow.get(2), "Liquidity RUN", "MTF Liq RUN on {{ticker}} at {{close}}: closed past a level and held (continuation)")
-
 // ════════════════════════════════════════════════════════════════
-// ADD-ON · LARGEST POSITIVE GAMMA ABOVE / BELOW (paste at the very bottom
-// of "MTF Liquidity Map + Absorption + Orders")
+// ADD-ON · LARGEST POSITIVE GAMMA ABOVE / BELOW
 //
 // TradingView has no options data, so the gamma by strike is typed in
 // from your options / GEX app:  strike=gamma, comma separated, e.g.
 //     9=400, 9.5=120, 10=850, 10.5=-300, 11=1200
 // Positive gamma = dealers are long gamma there: price tends to slow down,
 // stall or pin at that strike.
-//   BUY side  · no key level or visible heatmap level left ABOVE the price:
-//               the largest positive gamma strike above = SOLID GREEN line.
-//   SELL side · no level left BELOW the price: the largest positive gamma
-//               strike below = SOLID RED line.
-// Each line carries bold dark text on top: LARGEST POSITIVE GAMMA + price.
-// NEGATIVE gamma (optional, orange) = dealers are short gamma there: they sell into drops and buy into
-//   rallies, so price tends to SPEED UP through that strike (trap door below, squeeze above).
-//   The largest negative strike below and above the price are drawn as solid orange lines with
-//   LARGEST NEGATIVE GAMMA on top.
-// BUY NOW / SELL NOW (closed candles, latest session only, once per level — the gamma list is today's):
+//   BUY side  · the largest positive gamma strike above = SOLID GREEN line.
+//   SELL side · the largest positive gamma strike below = SOLID RED line.
+// NEGATIVE gamma (optional, orange) = dealers are short gamma there: price tends to
+//   SPEED UP through that strike (trap door below, squeeze above).
+// BUY NOW / SELL NOW labels (closed candles, latest session only, once per level):
 //   BUY NOW  · floor held : the candle dips to the largest +gamma BELOW and closes green, back above it
 //   BUY NOW  · squeeze    : the candle closes above the largest -gamma ABOVE
 //   SELL NOW · ceiling    : the candle tags the largest +gamma ABOVE and closes red, back below it
 //   SELL NOW · trap door  : the candle closes below the largest -gamma BELOW
-//   Each shows the price, a stop just beyond the level and the next gamma line as the target.
 //   Rules from how dealer gamma tends to act, not a backtested edge: confirm with your own read.
 // ════════════════════════════════════════════════════════════════
 grpGm    = "Largest positive / negative gamma (from your options app)"
@@ -1097,12 +1048,8 @@ if barstate.islast
 
 plot(gmUp, "Largest +gamma above", display = display.data_window)
 plot(gmDn, "Largest +gamma below", display = display.data_window)
-alertcondition(not na(gmUp) and high >= gmUp * 0.995, "Near the largest +gamma above", "{{ticker}} is near the largest positive gamma strike above ({{close}})")
-alertcondition(not na(gmDn) and low <= gmDn * 1.005, "Near the largest +gamma below", "{{ticker}} is near the largest positive gamma strike below ({{close}})")
 plot(gmNegBelow, "Largest -gamma below", display = display.data_window)
 plot(gmNegAbove, "Largest -gamma above", display = display.data_window)
-alertcondition(not na(gmNegBelow) and low <= gmNegBelow * 1.005, "Near the largest -gamma below", "{{ticker}} is at the largest negative gamma strike below: drops can speed up ({{close}})")
-alertcondition(not na(gmNegAbove) and high >= gmNegAbove * 0.995, "Near the largest -gamma above", "{{ticker}} is at the largest negative gamma strike above: a breakout can squeeze ({{close}})")
 
 // ─── BUY NOW / SELL NOW at the gamma lines ──────────────────────
 // levels as they stood at the previous close, so a crossing is measured against the right line
@@ -1151,5 +1098,54 @@ if gmSigLbls.size() > 30
     gmSigLbls.shift().delete()
 plot(gmBuyNow ? 1 : 0, "GEX BUY NOW", display = display.data_window)
 plot(gmSellNow ? 1 : 0, "GEX SELL NOW", display = display.data_window)
-alertcondition(gmBuyNow, "GEX BUY NOW", "{{ticker}} GEX BUY NOW at a gamma line ({{close}}): floor held or squeeze")
-alertcondition(gmSellNow, "GEX SELL NOW", "{{ticker}} GEX SELL NOW at a gamma line ({{close}}): ceiling or trap door")
+
+// ════════════════════════════════════════════════════════════════
+// EXHAUSTION REVERSAL (order flow)
+//   ▼ a BIG green candle whose buyers piled in at its TOP (footprint: aggressive buys in the top
+//     zone, outnumbering sells), then the NEXT candle makes no higher high and closes red, back
+//     below that top zone → the late buyers are trapped.
+//   ▲ the mirror: sellers piled in at the bottom of a big red candle, next candle green, back above.
+//   Without footprint data a climax-volume candle stands in for "aggressors at the extreme".
+//   A watch area, not a sure reversal: strong closes at the high continue just as often.
+// ════════════════════════════════════════════════════════════════
+grpX     = "Exhaustion reversal (order flow)"
+showExh  = input.bool(true, "Show EXHAUSTION reversal signals", group = grpX, tooltip = "A big candle whose aggressors piled in at its extreme (buyers at the top of a big green candle, sellers at the bottom of a big red one), then the NEXT candle fails to extend and closes back inside the candle, in the opposite colour: the late buyers / sellers are trapped. Fires on the confirming candle's close. Needs footprint data; without it a climax-volume candle stands in. Not a sure reversal: use as a watch area.", display = display.none)
+exhBig   = input.float(1.5, "Big candle = range ≥ × ATR(14)", 0.5, 5.0, 0.1, group = grpX, display = display.none)
+exhTop   = input.float(25.0, "Extreme zone of the candle (% of its range)", 5.0, 50.0, 5.0, group = grpX, display = display.none)
+exhShare = input.float(30.0, "Aggressors in that zone ≥ (% of candle volume)", 5.0, 90.0, 5.0, group = grpX, display = display.none)
+exhDom   = input.float(1.5, "Aggressors outnumber the other side there by ×", 1.0, 5.0, 0.1, group = grpX, display = display.none)
+exhVolX  = input.float(1.5, "No footprint: candle volume ≥ × average (climax)", 1.0, 5.0, 0.1, group = grpX, display = display.none)
+colExhS  = input.color(#e91e63, "EXHAUSTION ▼ (buyers trapped)", group = grpX, display = display.none)
+colExhL  = input.color(#00bcd4, "EXHAUSTION ▲ (sellers trapped)", group = grpX, display = display.none)
+
+xAtr  = ta.atr(14)
+xRng  = high - low
+xZone = exhTop / 100 * xRng
+bool xBig = xRng > 0 and xRng >= exhBig * nz(xAtr)
+[xTb, xTs] = bandOrders(fp, high - xZone, high)
+[xBb, xBs] = bandOrders(fp, low, low + xZone)
+bool xHasFp  = xTb + xTs + xBb + xBs > 0
+bool xClimax = volume >= exhVolX * nz(avgBarVol)
+bool xBullExh = xBig and close > open and (xHasFp ? xTb >= exhShare / 100 * volume and xTb > xTs * exhDom : xClimax)
+bool xBearExh = xBig and close < open and (xHasFp ? xBs >= exhShare / 100 * volume and xBs > xBb * exhDom : xClimax)
+
+bool exhShort = showExh and barstate.isconfirmed and xBullExh[1] and high <= high[1] and close < high[1] - xZone[1] and close < open
+bool exhLong  = showExh and barstate.isconfirmed and xBearExh[1] and low >= low[1] and close > low[1] + xZone[1] and close > open
+
+var array<label> exhLbls = array.new<label>()
+if exhShort
+    exhLbls.push(label.new(bar_index, high, "EXHAUSTION ▼\nbuyers trapped at the top " + str.tostring(high[1], format.mintick) + (xHasFp[1] ? "\ntop buys " + fmtVol(xTb[1]) + " " + unitW + " vs sells " + fmtVol(xTs[1]) : "\nclimax volume") + "\nstop above " + str.tostring(high[1], format.mintick), style = label.style_label_down, color = colExhS, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
+if exhLong
+    exhLbls.push(label.new(bar_index, low, "EXHAUSTION ▲\nsellers trapped at the bottom " + str.tostring(low[1], format.mintick) + (xHasFp[1] ? "\nbottom sells " + fmtVol(xBs[1]) + " " + unitW + " vs buys " + fmtVol(xBb[1]) : "\nclimax volume") + "\nstop below " + str.tostring(low[1], format.mintick), style = label.style_label_up, color = colExhL, textcolor = color.white, size = size.small, text_formatting = text.format_bold))
+if exhLbls.size() > 60
+    exhLbls.shift().delete()
+plot(exhShort ? 1 : 0, "EXHAUSTION short", display = display.data_window)
+plot(exhLong ? 1 : 0, "EXHAUSTION long", display = display.data_window)
+
+// ════════════════════════════════════════════════════════════════
+// ALERTS · only these four
+// ════════════════════════════════════════════════════════════════
+alertcondition(bslHit, "Buy-side liquidity zone", "{{ticker}} reached a BUY-SIDE liquidity zone (buy stops above a high) at {{close}}")
+alertcondition(sslHit, "Sell-side liquidity zone", "{{ticker}} reached a SELL-SIDE liquidity zone (sell stops below a low) at {{close}}")
+alertcondition(eqhHit, "EQH", "{{ticker}} reached EQH (equal highs, buy stops above) at {{close}}")
+alertcondition(eqlHit, "EQL", "{{ticker}} reached EQL (equal lows, sell stops below) at {{close}}")
