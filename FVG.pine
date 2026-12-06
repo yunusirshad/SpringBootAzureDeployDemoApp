@@ -91,7 +91,8 @@ colEqh     = input.color(color.new(#e040fb, 0), "EQH", group = grpS, display = d
 colEql     = input.color(color.new(#2962ff, 0), "EQL", group = grpS, display = display.none)
 lblBg      = input.color(color.new(#0b0e14, 0), "Label background", group = grpS, display = display.none)
 colWeak    = input.color(color.new(#78909c, 0), "Weak high / low", group = grpS, display = display.none)
-extendR    = input.bool(true, "Extend right", group = grpS, display = display.none)
+extendR    = input.bool(true, "Extend into the future", group = grpS, display = display.none)
+futDays    = input.float(1, "How far into the future (days)", minval = 0.1, step = 0.5, group = grpS, tooltip = "Zones and lines stop this many days after the last candle instead of running off the screen.", display = display.none)
 
 tfName(string tf) => tf == "D" or tf == "1D" ? "D" : tf == "W" or tf == "1W" ? "W" : tf == "M" or tf == "1M" ? "M" : timeframe.in_seconds(tf) >= 3600 ? str.tostring(timeframe.in_seconds(tf) / 3600) + "H" : str.tostring(timeframe.in_seconds(tf) / 60) + "m"
 
@@ -305,6 +306,9 @@ buildZones(array<float> gT, array<float> gB, array<int> gF, int need) =>
 
 f(float v) => str.tostring(v, format.mintick)
 
+// right end of every zone / line: the last candle + "How far into the future", or the last candle itself
+xEnd() => extendR ? time + int(futDays * 86400000) : time
+
 // "  ·  ✓ in DISCOUNT" / "  ·  ✗ in PREMIUM"
 pdTag(bool bull, float mid, float eq) =>
     na(eq) ? "" : bull ? (mid < eq ? "  ·  ✓ in DISCOUNT" : "  ·  ✗ in PREMIUM (not a buy zone)") : (mid > eq ? "  ·  ✓ in PREMIUM" : "  ·  ✗ in DISCOUNT (not a sell zone)")
@@ -331,11 +335,11 @@ pdOk(bool bull, float mid, float eq) =>
 // for the top and bottom on the right, and a centred ⓘ (or text) inside the zone whose tooltip (hover or
 // click / tap) holds the full details.
 drawZone(int left, float lo, float hi, color col, color tcol, int fillT, string head, string tip, bool faint) =>
-    ext = extendR ? extend.right : extend.none
+    ext = extend.none
     color edge = color.new(tcol, faint ? 45 : 0)
-    bxs.push(box.new(left, hi, time, lo, xloc = xloc.bar_time, extend = ext, bgcolor = color.new(col, fillT), border_color = color.new(col, 100), border_width = 0))
-    lns.push(line.new(left, hi, time, hi, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
-    lns.push(line.new(left, lo, time, lo, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
+    bxs.push(box.new(left, hi, xEnd(), lo, xloc = xloc.bar_time, extend = ext, bgcolor = color.new(col, fillT), border_color = color.new(col, 100), border_width = 0))
+    lns.push(line.new(left, hi, xEnd(), hi, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
+    lns.push(line.new(left, lo, xEnd(), lo, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
     // title inside the zone, halfway between its start and the last candle
     int mid = left + int((time - left) / 2)
     lbs.push(label.new(mid, (lo + hi) / 2, head, xloc = xloc.bar_time, style = label.style_label_center, color = color.new(col, 100),
@@ -350,7 +354,7 @@ drawZone(int left, float lo, float hi, color col, color tcol, int fillT, string 
 drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<float> gX, bool bull, color col, color tcol, float pdEq) =>
     bool hideWrong = pdMode == "Hide it" and not na(pdEq)
     bool hit = false
-    ext = extendR ? extend.right : extend.none
+    ext = extend.none
     [zLo, zHi, zCLo, zCHi, zSc] = buildZones(gT, gB, gF, math.min(minScore, 2))
     int nz_ = zLo.size()
     zWho = array.new<string>()
@@ -421,7 +425,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
             string fbTxt = (bull ? "BULL FVG ×1  " : "BEAR FVG ×1  ") + names.get(gF.get(fb)) + "  (no confluence)\n" + f(fbLo) + " – " + f(fbHi) + "  ·  absorbed " + str.tostring(fbAbs, "#") + "%" + pdTag(bull, fbCE, pdEq) + "\n" + ceTag(bull, fbCE, fbAbs)
             string fbHead = (bull ? "BULL FVG ×1 @ " : "BEAR FVG ×1 @ ") + f(fbLo) + " – " + f(fbHi)
             if showCE
-                lns.push(line.new(gM.get(fb), fbCE, time, fbCE, xloc = xloc.bar_time, extend = ext, color = color.new(colCE, 40), style = line.style_dotted, width = 1))
+                lns.push(line.new(gM.get(fb), fbCE, xEnd(), fbCE, xloc = xloc.bar_time, extend = ext, color = color.new(colCE, 40), style = line.style_dotted, width = 1))
             drawZone(gM.get(fb), fbLo, fbHi, col, tcol, 90, zoneTxt == "ⓘ" ? "ⓘ" : zoneTxt == "Full" ? fbTxt : fbHead, fbTxt, true)
             if showFull
                 lbs.push(label.new(time, fbCE, fbTxt, xloc = xloc.bar_time, style = label.style_label_left,
@@ -438,10 +442,10 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
         string head = (strongest ? "★ " : "") + (bull ? "BULL FVG ×" : "BEAR FVG ×") + str.tostring(zSc.get(c)) + " @ " + f(lo) + " – " + f(hi)
         // darker core where the most timeframes overlap (no border)
         if zCHi.get(c) - zCLo.get(c) < hi - lo
-            bxs.push(box.new(left, zCHi.get(c), time, zCLo.get(c), xloc = xloc.bar_time, extend = ext,
+            bxs.push(box.new(left, zCHi.get(c), xEnd(), zCLo.get(c), xloc = xloc.bar_time, extend = ext,
                  bgcolor = color.new(col, math.max(55, 85 - 10 * zSc.get(c))), border_color = color.new(col, 100), border_width = 0))
         if showCE
-            lns.push(line.new(left, ce, time, ce, xloc = xloc.bar_time, extend = ext, color = colCE, style = line.style_dashed, width = 1))
+            lns.push(line.new(left, ce, xEnd(), ce, xloc = xloc.bar_time, extend = ext, color = colCE, style = line.style_dashed, width = 1))
         drawZone(left, lo, hi, col, tcol, zCHi.get(c) - zCLo.get(c) < hi - lo ? 85 : math.max(55, 85 - 10 * zSc.get(c)), zoneTxt == "ⓘ" ? "ⓘ" : zoneTxt == "Full" ? txt : head, txt, false)
         if showFull
             lbs.push(label.new(time, ce, txt, xloc = xloc.bar_time, style = label.style_label_left,
@@ -498,7 +502,7 @@ drawEq(array<float> P, array<int> N, array<int> F, array<int> M, bool isHigh, co
         if best >= 0
             chosen.push(best)
     for c in chosen
-        lns.push(line.new(tm.get(c), lv.get(c), time, lv.get(c), xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none,
+        lns.push(line.new(tm.get(c), lv.get(c), xEnd(), lv.get(c), xloc = xloc.bar_time, extend = extend.none,
              color = col, width = 2, style = line.style_dashed))
         lbs.push(label.new(time, lv.get(c), (isHigh ? "EQH ×" : "EQL ×") + str.tostring(tc.get(c)) + "  " + wh.get(c) + "  " + f(lv.get(c)),
              xloc = xloc.bar_time, style = label.style_label_left, color = lblBg, textcolor = col, size = size.normal, text_formatting = text.format_bold))
@@ -537,9 +541,9 @@ if barstate.islast
     float pdEq = not na(hlTop) and not na(hlBot) and hlTop > hlBot ? (hlTop + hlBot) / 2 : na
     if showPD and not na(pdEq)
         int pdL = math.min(nz(hlTopT, time), nz(hlBotT, time))
-        bxs.push(box.new(pdL, hlTop, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colPrem, 92), border_color = color.new(colPrem, 100), text = "PREMIUM", text_color = color.new(colPrem, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_top, text_formatting = text.format_bold))
-        bxs.push(box.new(pdL, pdEq, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colDisc, 92), border_color = color.new(colDisc, 100), text = "DISCOUNT", text_color = color.new(colDisc, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_bottom, text_formatting = text.format_bold))
-        lns.push(line.new(pdL, pdEq, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = colEqLine, width = 2, style = line.style_solid))
+        bxs.push(box.new(pdL, hlTop, xEnd(), pdEq, xloc = xloc.bar_time, extend = extend.none, bgcolor = color.new(colPrem, 92), border_color = color.new(colPrem, 100), text = "PREMIUM", text_color = color.new(colPrem, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_top, text_formatting = text.format_bold))
+        bxs.push(box.new(pdL, pdEq, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, bgcolor = color.new(colDisc, 92), border_color = color.new(colDisc, 100), text = "DISCOUNT", text_color = color.new(colDisc, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_bottom, text_formatting = text.format_bold))
+        lns.push(line.new(pdL, pdEq, xEnd(), pdEq, xloc = xloc.bar_time, extend = extend.none, color = colEqLine, width = 2, style = line.style_solid))
         lbs.push(label.new(time, pdEq, "EQUILIBRIUM @ " + f(pdEq), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(colEqLine, 100), textcolor = colEqTxt, size = size.normal, text_formatting = text.format_bold, tooltip = "50% of the swing range" + (close > pdEq ? "  ·  price in PREMIUM" : "  ·  price in DISCOUNT")))
     [aB, lB, hB, bHit] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull, colBullTxt, pdEq)
     [aS, lS, hS, sHit] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear, colBearTxt, pdEq)
@@ -571,12 +575,12 @@ if barstate.islast
         // strong side: solid green / red line and solid tag, bold white text; weak side: lighter grey dotted line, see-through tag, bold dark text
         if not na(hlBot) and (up or showWeak)
             color cb = up ? colBullTxt : colWeak
-            lns.push(line.new(hlBotT, hlBot, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = cb, width = up ? 3 : 2, style = up ? line.style_solid : line.style_dotted))
+            lns.push(line.new(hlBotT, hlBot, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, color = cb, width = up ? 3 : 2, style = up ? line.style_solid : line.style_dotted))
             lbs.push(label.new(time, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_left,
                  color = up ? cb : color.new(cb, 75), textcolor = up ? color.white : #37474f, size = size.normal, text_formatting = text.format_bold))
         if not na(hlTop) and (not up or showWeak)
             color ct = up ? colWeak : colBearTxt
-            lns.push(line.new(hlTopT, hlTop, time, hlTop, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = ct, width = up ? 2 : 3, style = up ? line.style_dotted : line.style_solid))
+            lns.push(line.new(hlTopT, hlTop, xEnd(), hlTop, xloc = xloc.bar_time, extend = extend.none, color = ct, width = up ? 2 : 3, style = up ? line.style_dotted : line.style_solid))
             lbs.push(label.new(time, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_left,
                  color = up ? color.new(ct, 75) : ct, textcolor = up ? #37474f : color.white, size = size.normal, text_formatting = text.format_bold))
 
