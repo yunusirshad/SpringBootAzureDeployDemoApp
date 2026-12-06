@@ -569,14 +569,14 @@ if barstate.islast
         // the protected side is drawn solid and bold; the unprotected side dotted and grey
         if not na(hlBot) and (up or showWeak)
             color cb = up ? colBullTxt : colWeak
-            lns.push(line.new(hlBotT, hlBot, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = cb, width = up ? 2 : 1, style = up ? line.style_solid : line.style_dotted))
+            lns.push(line.new(hlBotT, hlBot, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = cb, width = up ? 3 : 1, style = up ? line.style_solid : line.style_dotted))
             lbs.push(label.new(time, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_left,
-                 color = lblBg, textcolor = cb, size = up ? size.normal : size.small, text_formatting = text.format_bold))
+                 color = up ? cb : lblBg, textcolor = up ? color.white : cb, size = up ? size.normal : size.small, text_formatting = text.format_bold))
         if not na(hlTop) and (not up or showWeak)
             color ct = up ? colWeak : colBearTxt
-            lns.push(line.new(hlTopT, hlTop, time, hlTop, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = ct, width = up ? 1 : 2, style = up ? line.style_dotted : line.style_solid))
+            lns.push(line.new(hlTopT, hlTop, time, hlTop, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = ct, width = up ? 1 : 3, style = up ? line.style_dotted : line.style_solid))
             lbs.push(label.new(time, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_left,
-                 color = lblBg, textcolor = ct, size = up ? size.small : size.normal, text_formatting = text.format_bold))
+                 color = up ? lblBg : ct, textcolor = up ? ct : color.white, size = up ? size.small : size.normal, text_formatting = text.format_bold))
 
 // Strong LOW / HIGH as they stood at the previous bar (the structure moves its low / high with each new extreme,
 // so comparing with the current bar would fire on every new low / high)
