@@ -83,6 +83,7 @@ colBear    = input.color(color.new(#ff9800, 0), "Bearish FVG (orange)", group = 
 colBearTxt = input.color(color.new(#bf360c, 0), "Bearish FVG text", group = grpS, display = display.none)
 tagTxt     = input.color(color.new(#000000, 0), "Price tag text", group = grpS, display = display.none)
 tagOff     = input.int(3, "Price tags: bars right of the last candle", minval = 0, maxval = 50, group = grpS, display = display.none)
+zoneTxt    = input.string("Full", "Text inside the zone", ["Full", "Short (FVG @ price)"], group = grpS, tooltip = "Full: the same 3-line text as the old labels (timeframes, range, absorbed, premium/discount, 50% line). Short: one line, the full text shows on hover / click.", display = display.none)
 showFull   = input.bool(false, "Also show the full details label on the right (else: hover / click the zone title)", group = grpS, display = display.none)
 colEqh     = input.color(color.new(#e040fb, 0), "EQH", group = grpS, display = display.none)
 colEql     = input.color(color.new(#2962ff, 0), "EQL", group = grpS, display = display.none)
@@ -419,7 +420,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
             string fbHead = (bull ? "BULL FVG ×1 @ " : "BEAR FVG ×1 @ ") + f(fbLo) + " – " + f(fbHi)
             if showCE
                 lns.push(line.new(gM.get(fb), fbCE, time, fbCE, xloc = xloc.bar_time, extend = ext, color = color.new(colCE, 40), style = line.style_dotted, width = 1))
-            drawZone(gM.get(fb), fbLo, fbHi, col, tcol, 90, fbHead, fbTxt, true)
+            drawZone(gM.get(fb), fbLo, fbHi, col, tcol, 90, zoneTxt == "Full" ? fbTxt : fbHead, fbTxt, true)
             if showFull
                 lbs.push(label.new(time, fbCE, fbTxt, xloc = xloc.bar_time, style = label.style_label_left,
                      color = lblBg, textcolor = color.new(col, 30), size = size.small, text_formatting = text.format_bold))
@@ -439,7 +440,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
                  bgcolor = color.new(col, math.max(55, 85 - 10 * zSc.get(c))), border_color = color.new(col, 100), border_width = 0))
         if showCE
             lns.push(line.new(left, ce, time, ce, xloc = xloc.bar_time, extend = ext, color = colCE, style = line.style_dashed, width = 1))
-        drawZone(left, lo, hi, col, tcol, zCHi.get(c) - zCLo.get(c) < hi - lo ? 85 : math.max(55, 85 - 10 * zSc.get(c)), head, txt, false)
+        drawZone(left, lo, hi, col, tcol, zCHi.get(c) - zCLo.get(c) < hi - lo ? 85 : math.max(55, 85 - 10 * zSc.get(c)), zoneTxt == "Full" ? txt : head, txt, false)
         if showFull
             lbs.push(label.new(time, ce, txt, xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = col, size = size.normal, text_formatting = text.format_bold))
