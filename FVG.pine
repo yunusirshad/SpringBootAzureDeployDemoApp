@@ -11,10 +11,10 @@ indicator("FVG", shorttitle = "FVG", overlay = true, max_boxes_count = 80, max_l
 //             Only the strongest N zones per side are drawn (more timeframes, then higher timeframe, then less
 //             absorbed, then nearest). If a side has no such zone, the best single-timeframe gap is drawn faintly
 //             and labelled x1 (context only).
-//   LOOK      bullish FVG = light cyan, bearish FVG = orange. Each zone has a solid line on its top and bottom
-//             price only (no side borders), price tags for the top and bottom on the right, and a short
-//             "BULL FVG ×2 @ low – high" title inside the zone. Hover or click (tap on mobile) the title
-//             to see the full details: timeframes, absorbed %, premium / discount, 50% line status.
+//   LOOK      bullish FVG = light green fill, dark green top / bottom lines; bearish FVG = light red fill, dark
+//             red top / bottom lines (no side borders). "FVG @ price" tags for the top and bottom on the right,
+//             and a centred ⓘ inside the zone: hover or click (tap on mobile) it for the full info:
+//             timeframes, absorbed %, premium / discount, 50% line status.
 //   EQH/EQL   equal highs / lows: 2+ unswept swing highs (lows) within "Equal within" x ATR of each other, on each
 //             timeframe, merged across timeframes. Strong = at least "Min touches" or found on 2+ timeframes.
 //             A level is dropped once price trades through it (its liquidity is taken).
@@ -77,13 +77,13 @@ hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group 
 showWeak = input.bool(true, "Also show the weak high / low", group = grpH, display = display.none)
 
 grpS = "Style"
-colBull    = input.color(color.new(#4dd0e1, 0), "Bullish FVG (light cyan)", group = grpS, display = display.none)
-colBullTxt = input.color(color.new(#006064, 0), "Bullish FVG text", group = grpS, display = display.none)
-colBear    = input.color(color.new(#ff9800, 0), "Bearish FVG (orange)", group = grpS, display = display.none)
-colBearTxt = input.color(color.new(#bf360c, 0), "Bearish FVG text", group = grpS, display = display.none)
-tagTxt     = input.color(color.new(#000000, 0), "Price tag text", group = grpS, display = display.none)
+colBull    = input.color(color.new(#4caf50, 0), "Bullish FVG fill (drawn light green)", group = grpS, display = display.none)
+colBullTxt = input.color(color.new(#1b5e20, 0), "Bullish FVG borders / text (dark green)", group = grpS, display = display.none)
+colBear    = input.color(color.new(#f44336, 0), "Bearish FVG fill (drawn light red)", group = grpS, display = display.none)
+colBearTxt = input.color(color.new(#b71c1c, 0), "Bearish FVG borders / text (dark red)", group = grpS, display = display.none)
+tagTxt     = input.color(color.new(#ffffff, 0), "Price tag text", group = grpS, display = display.none)
 tagOff     = input.int(3, "Price tags: bars right of the last candle", minval = 0, maxval = 50, group = grpS, display = display.none)
-zoneTxt    = input.string("Full", "Text inside the zone", ["Full", "Short (FVG @ price)"], group = grpS, tooltip = "Full: the same 3-line text as the old labels (timeframes, range, absorbed, premium/discount, 50% line). Short: one line, the full text shows on hover / click.", display = display.none)
+zoneTxt    = input.string("ⓘ", "Text inside the zone", ["ⓘ", "Full", "Short (FVG @ price)"], group = grpS, tooltip = "ⓘ (default): a centred ⓘ; hover / click it for the full info. Full: the 3-line info written inside the zone. Short: one line 'BULL FVG ×2 @ lo – hi'. The full info is always in the hover tooltip.", display = display.none)
 showFull   = input.bool(false, "Also show the full details label on the right (else: hover / click the zone title)", group = grpS, display = display.none)
 colEqh     = input.color(color.new(#e040fb, 0), "EQH", group = grpS, display = display.none)
 colEql     = input.color(color.new(#2962ff, 0), "EQL", group = grpS, display = display.none)
@@ -325,23 +325,23 @@ var array<label> lbs = array.new<label>()
 pdOk(bool bull, float mid, float eq) =>
     na(eq) ? true : bull ? mid < eq : mid > eq
 
-// One FVG zone: fill with no border, a SOLID line on the top price and the bottom price only, price tags for the
-// top and bottom on the right, and a short "BULL FVG ×2 @ lo – hi" title inside the zone whose tooltip (hover or
+// One FVG zone: light fill with no border, a dark SOLID line on the top and bottom price only, "FVG @ price" tags
+// for the top and bottom on the right, and a centred ⓘ (or text) inside the zone whose tooltip (hover or
 // click / tap) holds the full details.
 drawZone(int left, float lo, float hi, color col, color tcol, int fillT, string head, string tip, bool faint) =>
     ext = extendR ? extend.right : extend.none
-    color edge = color.new(col, faint ? 45 : 0)
+    color edge = color.new(tcol, faint ? 45 : 0)
     bxs.push(box.new(left, hi, time, lo, xloc = xloc.bar_time, extend = ext, bgcolor = color.new(col, fillT), border_color = color.new(col, 100), border_width = 0))
     lns.push(line.new(left, hi, time, hi, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
     lns.push(line.new(left, lo, time, lo, xloc = xloc.bar_time, extend = ext, color = edge, style = line.style_solid, width = 1))
     // title inside the zone, halfway between its start and the last candle
     int mid = left + int((time - left) / 2)
     lbs.push(label.new(mid, (lo + hi) / 2, head, xloc = xloc.bar_time, style = label.style_label_center, color = color.new(col, 100),
-         textcolor = color.new(tcol, faint ? 35 : 0), size = size.small, tooltip = tip, text_formatting = text.format_bold))
+         textcolor = edge, size = head == "ⓘ" ? size.large : size.small, tooltip = tip, text_formatting = text.format_bold))
     // top / bottom price tags on the right
     int rx = time + tagOff * timeframe.in_seconds() * 1000
-    lbs.push(label.new(rx, hi, f(hi), xloc = xloc.bar_time, style = label.style_label_left, color = edge, textcolor = tagTxt, size = size.small, tooltip = "FVG top " + f(hi)))
-    lbs.push(label.new(rx, lo, f(lo), xloc = xloc.bar_time, style = label.style_label_left, color = edge, textcolor = tagTxt, size = size.small, tooltip = "FVG bottom " + f(lo)))
+    lbs.push(label.new(rx, hi, "FVG @ " + f(hi), xloc = xloc.bar_time, style = label.style_label_left, color = edge, textcolor = tagTxt, size = size.small, tooltip = "FVG top " + f(hi)))
+    lbs.push(label.new(rx, lo, "FVG @ " + f(lo), xloc = xloc.bar_time, style = label.style_label_left, color = edge, textcolor = tagTxt, size = size.small, tooltip = "FVG bottom " + f(lo)))
 
 // draw the strongest zones of one side
 // returns [strongest zone absorbed %, fallback low, fallback high, price entered a drawn zone on this bar]
@@ -420,7 +420,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
             string fbHead = (bull ? "BULL FVG ×1 @ " : "BEAR FVG ×1 @ ") + f(fbLo) + " – " + f(fbHi)
             if showCE
                 lns.push(line.new(gM.get(fb), fbCE, time, fbCE, xloc = xloc.bar_time, extend = ext, color = color.new(colCE, 40), style = line.style_dotted, width = 1))
-            drawZone(gM.get(fb), fbLo, fbHi, col, tcol, 90, zoneTxt == "Full" ? fbTxt : fbHead, fbTxt, true)
+            drawZone(gM.get(fb), fbLo, fbHi, col, tcol, 90, zoneTxt == "ⓘ" ? "ⓘ" : zoneTxt == "Full" ? fbTxt : fbHead, fbTxt, true)
             if showFull
                 lbs.push(label.new(time, fbCE, fbTxt, xloc = xloc.bar_time, style = label.style_label_left,
                      color = lblBg, textcolor = color.new(col, 30), size = size.small, text_formatting = text.format_bold))
@@ -440,7 +440,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
                  bgcolor = color.new(col, math.max(55, 85 - 10 * zSc.get(c))), border_color = color.new(col, 100), border_width = 0))
         if showCE
             lns.push(line.new(left, ce, time, ce, xloc = xloc.bar_time, extend = ext, color = colCE, style = line.style_dashed, width = 1))
-        drawZone(left, lo, hi, col, tcol, zCHi.get(c) - zCLo.get(c) < hi - lo ? 85 : math.max(55, 85 - 10 * zSc.get(c)), zoneTxt == "Full" ? txt : head, txt, false)
+        drawZone(left, lo, hi, col, tcol, zCHi.get(c) - zCLo.get(c) < hi - lo ? 85 : math.max(55, 85 - 10 * zSc.get(c)), zoneTxt == "ⓘ" ? "ⓘ" : zoneTxt == "Full" ? txt : head, txt, false)
         if showFull
             lbs.push(label.new(time, ce, txt, xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = col, size = size.normal, text_formatting = text.format_bold))
@@ -568,12 +568,12 @@ if barstate.islast
         bool up = hlTrend == 1
         // the protected side is drawn solid and bold; the unprotected side dotted and grey
         if not na(hlBot) and (up or showWeak)
-            color cb = up ? colBull : colWeak
+            color cb = up ? colBullTxt : colWeak
             lns.push(line.new(hlBotT, hlBot, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = cb, width = up ? 2 : 1, style = up ? line.style_solid : line.style_dotted))
             lbs.push(label.new(time, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = cb, size = up ? size.normal : size.small, text_formatting = text.format_bold))
         if not na(hlTop) and (not up or showWeak)
-            color ct = up ? colWeak : colBear
+            color ct = up ? colWeak : colBearTxt
             lns.push(line.new(hlTopT, hlTop, time, hlTop, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = ct, width = up ? 1 : 2, style = up ? line.style_dotted : line.style_solid))
             lbs.push(label.new(time, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = ct, size = up ? size.small : size.normal, text_formatting = text.format_bold))
