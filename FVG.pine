@@ -61,7 +61,9 @@ pdMode   = input.string("Hide it", "FVG on the wrong side of 50%", ["Hide it", "
 showCE   = input.bool(true, "Show each zone's 50% line", group = grpP, display = display.none)
 colPrem  = input.color(color.new(#f23645, 0), "Premium", group = grpP, display = display.none)
 colDisc  = input.color(color.new(#089981, 0), "Discount", group = grpP, display = display.none)
-colCE    = input.color(color.new(#f7c948, 0), "50% lines", group = grpP, display = display.none)
+colCE    = input.color(color.new(#f7c948, 0), "50% lines (each FVG)", group = grpP, display = display.none)
+colEqLine = input.color(color.new(#ffd600, 0), "Equilibrium line (solid yellow)", group = grpP, display = display.none)
+colEqTxt  = input.color(color.new(#e65100, 0), "Equilibrium text (dark orange)", group = grpP, display = display.none)
 
 grpE = "EQH / EQL"
 showEq   = input.bool(true, "Show EQH / EQL", group = grpE, display = display.none)
@@ -537,8 +539,8 @@ if barstate.islast
         int pdL = math.min(nz(hlTopT, time), nz(hlBotT, time))
         bxs.push(box.new(pdL, hlTop, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colPrem, 92), border_color = color.new(colPrem, 100), text = "PREMIUM", text_color = color.new(colPrem, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_top, text_formatting = text.format_bold))
         bxs.push(box.new(pdL, pdEq, time, hlBot, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, bgcolor = color.new(colDisc, 92), border_color = color.new(colDisc, 100), text = "DISCOUNT", text_color = color.new(colDisc, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_bottom, text_formatting = text.format_bold))
-        lns.push(line.new(pdL, pdEq, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = colCE, width = 2, style = line.style_dashed))
-        lbs.push(label.new(time, pdEq, "50% EQUILIBRIUM  " + f(pdEq) + (close > pdEq ? "  ·  price in PREMIUM" : "  ·  price in DISCOUNT"), xloc = xloc.bar_time, style = label.style_label_left, color = lblBg, textcolor = colCE, size = size.small, text_formatting = text.format_bold))
+        lns.push(line.new(pdL, pdEq, time, pdEq, xloc = xloc.bar_time, extend = extendR ? extend.right : extend.none, color = colEqLine, width = 2, style = line.style_solid))
+        lbs.push(label.new(time, pdEq, "EQUILIBRIUM @ " + f(pdEq), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(colEqLine, 100), textcolor = colEqTxt, size = size.normal, text_formatting = text.format_bold, tooltip = "50% of the swing range" + (close > pdEq ? "  ·  price in PREMIUM" : "  ·  price in DISCOUNT")))
     [aB, lB, hB, bHit] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull, colBullTxt, pdEq)
     [aS, lS, hS, sHit] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear, colBearTxt, pdEq)
     topBullAbs := aB, bullFbLo := lB, bullFbHi := hB
