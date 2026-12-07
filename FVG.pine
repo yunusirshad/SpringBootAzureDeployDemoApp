@@ -73,10 +73,9 @@ minTouch = input.int(3, "Min touches (or found on 2+ timeframes)", minval = 2, m
 showEqN  = input.int(2, "Show the strongest N per side", minval = 1, maxval = 5, group = grpE, display = display.none)
 
 grpH = "Strong / weak high & low"
-showHL   = input.bool(true, "Show strong / weak high & low", group = grpH, display = display.none)
+showHL   = input.bool(true, "Show the strong high / low", group = grpH, display = display.none)
 hlTf     = input.timeframe("", "Structure timeframe (empty = the chart's)", group = grpH, display = display.none)
 hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group = grpH, tooltip = "A swing high is a bar higher than the next N bars (LuxAlgo's swing structure uses 50).", display = display.none)
-showWeak = input.bool(true, "Also show the weak high / low", group = grpH, display = display.none)
 
 grpS = "Style"
 colBull    = input.color(color.new(#4caf50, 0), "Bullish FVG fill (drawn light green)", group = grpS, display = display.none)
@@ -90,7 +89,6 @@ showFull   = input.bool(false, "Also show the full details label on the right (e
 colEqh     = input.color(color.new(#e040fb, 0), "EQH", group = grpS, display = display.none)
 colEql     = input.color(color.new(#2962ff, 0), "EQL", group = grpS, display = display.none)
 lblBg      = input.color(color.new(#0b0e14, 0), "Label background", group = grpS, display = display.none)
-colWeak    = input.color(color.new(#78909c, 0), "Weak high / low", group = grpS, display = display.none)
 extendR    = input.bool(true, "Extend into the future", group = grpS, display = display.none)
 futDays    = input.float(1, "How far into the future (days)", minval = 0.1, step = 0.5, group = grpS, tooltip = "Zones and lines stop this many days after the last candle instead of running off the screen.", display = display.none)
 
@@ -572,17 +570,15 @@ if barstate.islast
         eqlCount := drawEq(lP, lN, lF, lM, false, colEql)
     if showHL and hlTrend != 0
         bool up = hlTrend == 1
-        // strong side: solid green / red line and solid tag, bold white text; weak side: lighter grey dotted line, see-through tag, bold dark text
-        if not na(hlBot) and (up or showWeak)
-            color cb = up ? colBullTxt : colWeak
-            lns.push(line.new(hlBotT, hlBot, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, color = cb, width = up ? 3 : 2, style = up ? line.style_solid : line.style_dotted))
-            lbs.push(label.new(hlBotT, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_right,
-                 color = up ? cb : color.new(cb, 75), textcolor = up ? color.white : #37474f, size = size.normal, text_formatting = text.format_bold))
-        if not na(hlTop) and (not up or showWeak)
-            color ct = up ? colWeak : colBearTxt
-            lns.push(line.new(hlTopT, hlTop, xEnd(), hlTop, xloc = xloc.bar_time, extend = extend.none, color = ct, width = up ? 2 : 3, style = up ? line.style_dotted : line.style_solid))
-            lbs.push(label.new(hlTopT, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_right,
-                 color = up ? color.new(ct, 75) : ct, textcolor = up ? #37474f : color.white, size = size.normal, text_formatting = text.format_bold))
+        // only the STRONG side is drawn (the weak high / low is not shown): solid line, solid tag, bold white text
+        if up and not na(hlBot)
+            lns.push(line.new(hlBotT, hlBot, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, color = colBullTxt, width = 3, style = line.style_solid))
+            lbs.push(label.new(hlBotT, hlBot, "STRONG LOW  " + f(hlBot), xloc = xloc.bar_time, style = label.style_label_right,
+                 color = colBullTxt, textcolor = color.white, size = size.normal, text_formatting = text.format_bold))
+        if not up and not na(hlTop)
+            lns.push(line.new(hlTopT, hlTop, xEnd(), hlTop, xloc = xloc.bar_time, extend = extend.none, color = colBearTxt, width = 3, style = line.style_solid))
+            lbs.push(label.new(hlTopT, hlTop, "STRONG HIGH  " + f(hlTop), xloc = xloc.bar_time, style = label.style_label_right,
+                 color = colBearTxt, textcolor = color.white, size = size.normal, text_formatting = text.format_bold))
 
 // Strong LOW / HIGH as they stood at the previous bar (the structure moves its low / high with each new extreme,
 // so comparing with the current bar would fire on every new low / high)
