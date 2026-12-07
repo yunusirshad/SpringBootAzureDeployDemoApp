@@ -1,0 +1,418 @@
+//@version=6
+indicator("Liquidity MTF Consolidator + Decay", shorttitle = "LiqMTF", overlay = true, max_lines_count = 300, max_boxes_count = 150, max_labels_count = 300)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// INPUTS
+// ═══════════════════════════════════════════════════════════════════════════
+string G_TF = "1 · Pivot sources (length / weight)"
+bool  use15 = input.bool(true, "Chart TF", inline = "c", group = G_TF)
+int   len15 = input.int(5, "", minval = 2, maxval = 20, inline = "c", group = G_TF)
+float w15   = input.float(1.0, "", minval = 0.1, step = 0.1, inline = "c", group = G_TF)
+bool  use1H = input.bool(true, "1H      ", inline = "h", group = G_TF)
+int   len1H = input.int(4, "", minval = 2, maxval = 20, inline = "h", group = G_TF)
+float w1H   = input.float(2.0, "", minval = 0.1, step = 0.1, inline = "h", group = G_TF)
+bool  use4H = input.bool(true, "4H      ", inline = "f", group = G_TF)
+int   len4H = input.int(3, "", minval = 2, maxval = 20, inline = "f", group = G_TF)
+float w4H   = input.float(3.0, "", minval = 0.1, step = 0.1, inline = "f", group = G_TF)
+bool  useD  = input.bool(true, "Daily   ", inline = "d", group = G_TF)
+int   lenD  = input.int(2, "", minval = 1, maxval = 20, inline = "d", group = G_TF)
+float wD    = input.float(4.0, "", minval = 0.1, step = 0.1, inline = "d", group = G_TF)
+
+string G_KEY  = "2 · Key period levels"
+bool  usePD   = input.bool(true, "PDH / PDL", inline = "k", group = G_KEY)
+bool  usePW   = input.bool(true, "PWH / PWL", inline = "k", group = G_KEY)
+bool  usePM   = input.bool(true, "PMH / PML", inline = "k", group = G_KEY)
+float keyStr  = input.float(6.0, "Key level base strength", minval = 0.5, step = 0.5, group = G_KEY)
+
+string G_STR      = "3 · Merge & strength"
+float mergeATR    = input.float(0.35, "Merge tolerance (× ATR)", minval = 0.01, step = 0.05, group = G_STR, tooltip = "Levels on the same side closer than this are merged into one stronger level.")
+float touchATR    = input.float(0.10, "Touch tolerance (× ATR)", minval = 0.0, step = 0.05, group = G_STR)
+float breakATR    = input.float(0.30, "Break-through buffer (× ATR)", minval = 0.0, step = 0.05, group = G_STR, tooltip = "A close beyond the level by this buffer marks it as traded through.")
+float retestBonus = input.float(1.0, "Strength per retest", minval = 0.0, step = 0.25, group = G_STR)
+int   retestCool  = input.int(4, "Retest cooldown (bars)", minval = 1, group = G_STR)
+float solidThr    = input.float(3.0, "Solid threshold", minval = 0.5, step = 0.5, group = G_STR)
+float strongThr   = input.float(6.0, "Strong threshold", minval = 1.0, step = 0.5, group = G_STR)
+float maxStr      = input.float(20.0, "Strength cap", minval = 5.0, step = 1.0, group = G_STR)
+int   maxLevels   = input.int(40, "Max levels in memory", minval = 10, maxval = 80, group = G_STR)
+
+string G_DEC     = "4 · Decay"
+float halfLife   = input.float(72.0, "Half-life (hours)", minval = 1.0, step = 1.0, group = G_DEC)
+float brokenMult = input.float(6.0, "Traded-through decay speed (×)", minval = 1.0, step = 0.5, group = G_DEC)
+float removeThr  = input.float(0.75, "Remove below strength", minval = 0.1, step = 0.05, group = G_DEC)
+
+string G_FIL    = "5 · Display filter"
+bool  freshOnly = input.bool(true, "Fresh-only", group = G_FIL, tooltip = "Only untouched / recently retested, intact levels within the distance below.")
+float freshDATR = input.float(1.5, "Max distance (× Daily ATR)", minval = 0.1, step = 0.1, group = G_FIL)
+int   maxDraw   = input.int(16, "Max levels drawn", minval = 1, maxval = 40, group = G_FIL)
+
+string G_VIS    = "6 · Visuals"
+color colSell   = input.color(color.new(color.red, 0), "EQH / sell-side", inline = "v1", group = G_VIS)
+color colBuy    = input.color(color.new(color.green, 0), "EQL / buy-side", inline = "v1", group = G_VIS)
+color colKey    = input.color(color.new(color.orange, 0), "Key levels", inline = "v2", group = G_VIS)
+bool  keyOrange = input.bool(true, "Use for key levels", inline = "v2", group = G_VIS)
+color colZone   = input.color(color.new(color.orange, 82), "Liquidity zone", inline = "v3", group = G_VIS)
+bool  showZones = input.bool(true, "Show zones", inline = "v3", group = G_VIS)
+float zoneATR   = input.float(0.25, "Zone depth (× ATR)", minval = 0.01, step = 0.05, group = G_VIS)
+bool  showLbl   = input.bool(true, "Level labels", group = G_VIS)
+bool  showGrab  = input.bool(true, "GRAB labels", inline = "g", group = G_VIS)
+bool  grabStrong = input.bool(true, "also on Strong levels", inline = "g", group = G_VIS)
+int   lblOff    = input.int(8, "Label offset (bars)", minval = 0, maxval = 100, group = G_VIS)
+
+string G_GEX = "7 · GEX (optional)"
+bool   useGex  = input.bool(false, "Show GEX levels", group = G_GEX)
+string gexTxt  = input.text_area("9=400,10=850,10.5=-300", "Gamma by strike (strike=gamma, comma or newline)", group = G_GEX, display = display.none)
+float  gexMult = input.float(1.0, "Strike → price multiplier", minval = 0.0001, step = 0.1, group = G_GEX, tooltip = "E.g. 10 to map SPY strikes onto SPX, ~40.9 for QQQ → NQ (approx.).")
+
+string G_ALR   = "8 · Alerts"
+int   acceptN  = input.int(2, "PDH/PDL acceptance closes", minval = 1, maxval = 10, group = G_ALR)
+float nearATR  = input.float(0.5, "Strong-level proximity (× ATR)", minval = 0.05, step = 0.05, group = G_ALR)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TYPES & HELPERS
+// ═══════════════════════════════════════════════════════════════════════════
+type Liq
+    float  price
+    int    side                  // 1 = sell-side (highs / EQH), -1 = buy-side (lows / EQL)
+    float  strength
+    int    touches      = 0
+    int    sources      = 1
+    int    born
+    int    lastEvent
+    int    lastTouchBar = -100000
+    int    lastGrabBar  = -100000
+    string keyTag       = ""
+    bool   broken       = false
+
+// Non-repainting HTF pivots: completed HTF bar only ([1] + lookahead_on).
+f_piv(int len) =>
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    [ph[1], pl[1], time[len + 1], time[1]]
+
+// Add a level or merge it into the nearest same-side level within tolerance.
+f_add(array<Liq> lvls, float p, int side, float w, int bornT, string tag, float tol, float bTol) =>
+    bool beyond = side == 1 ? close > p + bTol : close < p - bTol
+    int  bt     = na(bornT) ? time : bornT
+    if tag == "" and beyond
+        0
+    else
+        int   hit  = -1
+        float best = tol
+        int   n    = lvls.size()
+        if n > 0
+            for i = 0 to n - 1
+                Liq c = lvls.get(i)
+                bool blocked = tag != "" and c.keyTag != ""
+                if c.side == side and not c.broken and not blocked
+                    float d = math.abs(c.price - p)
+                    if d <= best
+                        best := d
+                        hit  := i
+        if hit >= 0
+            Liq m = lvls.get(hit)
+            if tag != ""
+                m.price  := p
+                m.keyTag := tag
+            else if m.keyTag == ""
+                m.price := (m.price * m.strength + p * w) / (m.strength + w)
+            m.strength  := math.min(maxStr, m.strength + w)
+            m.sources   := m.sources + 1
+            m.born      := math.min(m.born, bt)
+            m.lastEvent := time
+        else
+            lvls.push(Liq.new(price = p, side = side, strength = math.min(maxStr, w), born = bt, lastEvent = time, keyTag = tag, broken = beyond))
+        1
+
+// Retire an old key tag (e.g. yesterday's PDH) — the level stays and decays normally.
+f_clearTag(array<Liq> lvls, string tag) =>
+    for c in lvls
+        if c.keyTag == tag
+            c.keyTag   := ""
+            c.strength := c.strength * 0.5
+    true
+
+// Keep memory bounded: drop the weakest levels.
+f_trim(array<Liq> lvls, int maxN) =>
+    while lvls.size() > maxN
+        int   wi = 0
+        float ws = 1e12
+        for i = 0 to lvls.size() - 1
+            float s = lvls.get(i).strength
+            if s < ws
+                ws := s
+                wi := i
+        lvls.remove(wi)
+    true
+
+f_gex(float k, float g, color c, string nm) =>
+    line  ln = line.new(bar_index - 1, k, bar_index, k, extend = extend.both, color = c, width = 2, style = line.style_dashed)
+    label lb = label.new(bar_index + 3, k, nm + " " + str.tostring(k, format.mintick) + " (" + str.tostring(g) + ")", style = label.style_label_left, color = color.new(c, 80), textcolor = c, size = size.small)
+    [ln, lb]
+
+// ═══════════════════════════════════════════════════════════════════════════
+// DATA
+// ═══════════════════════════════════════════════════════════════════════════
+float atr   = ta.atr(14)
+int   tfSec = timeframe.in_seconds()
+
+// Chart-TF pivots (confirmed len15 bars later → non-repainting)
+float ph15 = ta.pivothigh(high, len15, len15)
+float pl15 = ta.pivotlow(low, len15, len15)
+int   t15  = time[len15]
+
+[h1ph, h1pl, h1pt, h1t] = request.security(syminfo.tickerid, "60",  f_piv(len1H), lookahead = barmerge.lookahead_on)
+[h4ph, h4pl, h4pt, h4t] = request.security(syminfo.tickerid, "240", f_piv(len4H), lookahead = barmerge.lookahead_on)
+[dph,  dpl,  dpt,  dpvt] = request.security(syminfo.tickerid, "D",  f_piv(lenD),  lookahead = barmerge.lookahead_on)
+
+[pdh, pdl, pdT, dAtrRaw] = request.security(syminfo.tickerid, "D", [high[1], low[1], time[1], ta.atr(14)[1]], lookahead = barmerge.lookahead_on)
+[pwh, pwl, pwT]          = request.security(syminfo.tickerid, "W", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+[pmh, pml, pmT]          = request.security(syminfo.tickerid, "M", [high[1], low[1], time[1]], lookahead = barmerge.lookahead_on)
+
+// New completed HTF bar detection
+bool new1H = not na(h1t)  and (na(h1t[1])  or h1t  != h1t[1])
+bool new4H = not na(h4t)  and (na(h4t[1])  or h4t  != h4t[1])
+bool newDP = not na(dpvt) and (na(dpvt[1]) or dpvt != dpvt[1])
+bool newD  = not na(pdT)  and (na(pdT[1])  or pdT  != pdT[1])
+bool newW  = not na(pwT)  and (na(pwT[1])  or pwT  != pwT[1])
+bool newM  = not na(pmT)  and (na(pmT[1])  or pmT  != pmT[1])
+
+// Only use HTFs that are actually higher than the chart
+bool ok1H = tfSec < 3600
+bool ok4H = tfSec < 14400
+bool okD  = tfSec < 86400
+
+// ═══════════════════════════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════════════════════════
+var array<Liq>   levels   = array.new<Liq>()
+var array<label> grabLbls = array.new<label>()
+var int  upCnt   = 0
+var int  dnCnt   = 0
+var bool wasNear = false
+
+bool grabEvt       = false
+bool keyTouchEvt   = false
+bool strongNearEvt = false
+bool acceptEvt     = false
+
+if barstate.isconfirmed and not na(atr)
+    float tTol = atr * touchATR
+    float bTol = atr * breakATR
+    float mTol = atr * mergeATR
+    float barH = tfSec / 3600.0
+
+    // ── 1. Decay + interaction with the closed bar
+    int n = levels.size()
+    if n > 0
+        for i = 0 to n - 1
+            Liq lv = levels.get(i)
+            float hl = lv.broken ? halfLife / brokenMult : halfLife
+            lv.strength := lv.strength * math.pow(0.5, barH / hl)
+            if not lv.broken
+                float P        = lv.price
+                bool  isKey    = lv.keyTag != ""
+                bool  canGrab  = isKey or (grabStrong and lv.strength >= strongThr)
+                bool  coolT    = bar_index - lv.lastTouchBar >= retestCool
+                bool  coolG    = bar_index - lv.lastGrabBar  >= retestCool
+                bool  tagged   = lv.side == 1 ? high >= P - tTol : low <= P + tTol
+                bool  heldBack = lv.side == 1 ? close < P : close > P
+                bool  pierced  = lv.side == 1 ? high > P : low < P
+                bool  through  = lv.side == 1 ? close > P + bTol : close < P - bTol
+                if isKey and high >= P - tTol and low <= P + tTol
+                    keyTouchEvt := true
+                if through
+                    lv.broken := true
+                else
+                    if tagged and heldBack and coolT
+                        lv.touches      := lv.touches + 1
+                        lv.strength     := math.min(maxStr, lv.strength + retestBonus)
+                        lv.lastTouchBar := bar_index
+                        lv.lastEvent    := time
+                    if pierced and heldBack and canGrab and coolG
+                        lv.lastGrabBar := bar_index
+                        grabEvt := true
+                        if showGrab
+                            string gt = "GRAB" + (isKey ? " " + lv.keyTag : "")
+                            grabLbls.push(label.new(bar_index, lv.side == 1 ? high : low, gt, color = color.new(colKey, 15), textcolor = color.white, size = size.tiny, style = lv.side == 1 ? label.style_label_down : label.style_label_up))
+                            if grabLbls.size() > 40
+                                label.delete(grabLbls.shift())
+
+    // ── 2. Remove fully decayed levels
+    int n2 = levels.size()
+    if n2 > 0
+        for i = n2 - 1 to 0
+            if levels.get(i).strength < removeThr
+                levels.remove(i)
+
+    // ── 3. Key period levels
+    if usePD and okD and newD and not na(pdh)
+        f_clearTag(levels, "PDH")
+        f_clearTag(levels, "PDL")
+        f_add(levels, pdh,  1, keyStr, pdT, "PDH", mTol, bTol)
+        f_add(levels, pdl, -1, keyStr, pdT, "PDL", mTol, bTol)
+    if usePW and newW and not na(pwh)
+        f_clearTag(levels, "PWH")
+        f_clearTag(levels, "PWL")
+        f_add(levels, pwh,  1, keyStr, pwT, "PWH", mTol, bTol)
+        f_add(levels, pwl, -1, keyStr, pwT, "PWL", mTol, bTol)
+    if usePM and newM and not na(pmh)
+        f_clearTag(levels, "PMH")
+        f_clearTag(levels, "PML")
+        f_add(levels, pmh,  1, keyStr, pmT, "PMH", mTol, bTol)
+        f_add(levels, pml, -1, keyStr, pmT, "PML", mTol, bTol)
+
+    // ── 4. Pivots, weighted by timeframe
+    if useD and okD and newDP
+        if not na(dph)
+            f_add(levels, dph,  1, wD, dpt, "", mTol, bTol)
+        if not na(dpl)
+            f_add(levels, dpl, -1, wD, dpt, "", mTol, bTol)
+    if use4H and ok4H and new4H
+        if not na(h4ph)
+            f_add(levels, h4ph,  1, w4H, h4pt, "", mTol, bTol)
+        if not na(h4pl)
+            f_add(levels, h4pl, -1, w4H, h4pt, "", mTol, bTol)
+    if use1H and ok1H and new1H
+        if not na(h1ph)
+            f_add(levels, h1ph,  1, w1H, h1pt, "", mTol, bTol)
+        if not na(h1pl)
+            f_add(levels, h1pl, -1, w1H, h1pt, "", mTol, bTol)
+    if use15
+        if not na(ph15)
+            f_add(levels, ph15,  1, w15, t15, "", mTol, bTol)
+        if not na(pl15)
+            f_add(levels, pl15, -1, w15, t15, "", mTol, bTol)
+
+    f_trim(levels, maxLevels)
+
+    // ── 5. Alert states
+    bool nearNow = false
+    for lv in levels
+        if not lv.broken and lv.strength >= strongThr and math.abs(close - lv.price) <= nearATR * atr
+            nearNow := true
+    strongNearEvt := nearNow and not wasNear
+    wasNear       := nearNow
+
+    if newD
+        upCnt := 0
+        dnCnt := 0
+    if not na(pdh)
+        upCnt := close > pdh ? upCnt + 1 : 0
+        dnCnt := close < pdl ? dnCnt + 1 : 0
+        acceptEvt := upCnt == acceptN or dnCnt == acceptN
+
+// ═══════════════════════════════════════════════════════════════════════════
+// RENDER (last bar only — objects rebuilt, so counts stay bounded)
+// ═══════════════════════════════════════════════════════════════════════════
+var array<line>  dLines = array.new<line>()
+var array<box>   dBoxes = array.new<box>()
+var array<label> dLbls  = array.new<label>()
+
+if barstate.islast
+    for x in dLines
+        line.delete(x)
+    for x in dBoxes
+        box.delete(x)
+    for x in dLbls
+        label.delete(x)
+    dLines.clear()
+    dBoxes.clear()
+    dLbls.clear()
+
+    if not na(atr)
+        float dA   = na(dAtrRaw) ? atr * 8 : dAtrRaw
+        int   tfMs = tfSec * 1000
+        int   xR   = time + lblOff * tfMs
+        int   xMin = time - 1500 * tfMs
+        int   zMin = time - 96 * tfMs
+        array<int>   cand = array.new<int>()
+        array<float> dist = array.new<float>()
+        int n = levels.size()
+        if n > 0
+            for i = 0 to n - 1
+                Liq c = levels.get(i)
+                if c.strength >= solidThr
+                    float d      = math.abs(c.price - close)
+                    bool  recent = c.touches == 0 or (time - c.lastEvent) <= halfLife * 3600000
+                    if not freshOnly or (not c.broken and recent and d <= freshDATR * dA)
+                        cand.push(i)
+                        dist.push(d)
+        if cand.size() > 0
+            array<int> ord = array.sort_indices(dist, order.ascending)
+            int lim = math.min(maxDraw, cand.size())
+            for j = 0 to lim - 1
+                Liq   lv     = levels.get(cand.get(ord.get(j)))
+                float P      = lv.price
+                bool  strong = lv.strength >= strongThr
+                bool  isKey  = lv.keyTag != ""
+                color c      = isKey and keyOrange ? colKey : lv.side == 1 ? colSell : colBuy
+                int   x1     = math.max(lv.born, xMin)
+                dLines.push(line.new(x1, P, xR, P, xloc = xloc.bar_time, color = c, width = strong ? 2 : 1, style = lv.broken ? line.style_dotted : isKey ? line.style_dashed : line.style_solid))
+                if showZones
+                    float zw  = atr * zoneATR * (strong ? 1.5 : 1.0)
+                    float top = lv.side == 1 ? P + zw : P
+                    float bot = lv.side == 1 ? P : P - zw
+                    dBoxes.push(box.new(math.max(x1, zMin), top, xR, bot, xloc = xloc.bar_time, border_color = color.new(color.white, 100), border_width = 0, bgcolor = colZone))
+                if showLbl
+                    string eq  = lv.sources >= 2 ? (lv.side == 1 ? "EQH · " : "EQL · ") : ""
+                    string kt  = isKey ? lv.keyTag + " · " : ""
+                    string txt = kt + eq + (lv.side == 1 ? "Sell-side" : "Buy-side") + " · " + (strong ? "Strong" : "Solid") + " · T" + str.tostring(lv.touches) + " (" + str.tostring(lv.strength, "#.0") + ")"
+                    dLbls.push(label.new(xR, P, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(c, 85), textcolor = c, size = size.small))
+
+// ═══════════════════════════════════════════════════════════════════════════
+// GEX
+// ═══════════════════════════════════════════════════════════════════════════
+var array<line>  gLines = array.new<line>()
+var array<label> gLbls  = array.new<label>()
+
+if barstate.islast
+    for x in gLines
+        line.delete(x)
+    for x in gLbls
+        label.delete(x)
+    gLines.clear()
+    gLbls.clear()
+    if useGex
+        string clean = str.replace_all(str.replace_all(str.replace_all(gexTxt, "\n", ","), " ", ""), ";", ",")
+        float upK = na
+        float upG = na
+        float dnK = na
+        float dnG = na
+        float ngK = na
+        float ngG = na
+        for s in str.split(clean, ",")
+            array<string> kv = str.split(s, "=")
+            if kv.size() == 2
+                float k = str.tonumber(kv.get(0))
+                float g = str.tonumber(kv.get(1))
+                if not na(k) and not na(g)
+                    k := k * gexMult
+                    if g > 0 and k > close and (na(upG) or g > upG)
+                        upK := k
+                        upG := g
+                    if g > 0 and k <= close and (na(dnG) or g > dnG)
+                        dnK := k
+                        dnG := g
+                    if g < 0 and (na(ngG) or g < ngG)
+                        ngK := k
+                        ngG := g
+        if not na(upK)
+            [l1, b1] = f_gex(upK, upG, color.green, "GEX+ above")
+            gLines.push(l1)
+            gLbls.push(b1)
+        if not na(dnK)
+            [l2, b2] = f_gex(dnK, dnG, color.red, "GEX+ below")
+            gLines.push(l2)
+            gLbls.push(b2)
+        if not na(ngK)
+            [l3, b3] = f_gex(ngK, ngG, color.orange, "GEX−")
+            gLines.push(l3)
+            gLbls.push(b3)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ALERTS (exactly 4, evaluated on bar close)
+// ═══════════════════════════════════════════════════════════════════════════
+alertcondition(grabEvt,       "Liquidity GRAB",        "Liquidity GRAB on {{ticker}} ({{interval}}) at {{close}}")
+alertcondition(keyTouchEvt,   "Key Level Touch",       "Key level (PDH/PDL/PWH/PWL/PMH/PML) touched on {{ticker}} at {{close}}")
+alertcondition(strongNearEvt, "Strong Liquidity Near", "Price is near a Strong liquidity level on {{ticker}} at {{close}}")
+alertcondition(acceptEvt,     "PDH/PDL Acceptance",    "Acceptance beyond PDH/PDL on {{ticker}} at {{close}}")
