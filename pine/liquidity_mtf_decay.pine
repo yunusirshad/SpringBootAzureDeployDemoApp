@@ -1,71 +1,71 @@
 //@version=6
-indicator("Liquidity MTF Consolidator + Decay", shorttitle = "LiqMTF", overlay = true, max_lines_count = 300, max_boxes_count = 150, max_labels_count = 300)
+indicator("LIQ V2", shorttitle = "LIQ V2", overlay = true, max_lines_count = 300, max_boxes_count = 150, max_labels_count = 300)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // INPUTS
 // ═══════════════════════════════════════════════════════════════════════════
 string G_TF = "1 · Pivot sources (length / weight)"
-bool  use15 = input.bool(true, "Chart TF", inline = "c", group = G_TF)
-int   len15 = input.int(5, "", minval = 2, maxval = 20, inline = "c", group = G_TF)
-float w15   = input.float(1.0, "", minval = 0.1, step = 0.1, inline = "c", group = G_TF)
-bool  use1H = input.bool(true, "1H      ", inline = "h", group = G_TF)
-int   len1H = input.int(4, "", minval = 2, maxval = 20, inline = "h", group = G_TF)
-float w1H   = input.float(2.0, "", minval = 0.1, step = 0.1, inline = "h", group = G_TF)
-bool  use4H = input.bool(true, "4H      ", inline = "f", group = G_TF)
-int   len4H = input.int(3, "", minval = 2, maxval = 20, inline = "f", group = G_TF)
-float w4H   = input.float(3.0, "", minval = 0.1, step = 0.1, inline = "f", group = G_TF)
-bool  useD  = input.bool(true, "Daily   ", inline = "d", group = G_TF)
-int   lenD  = input.int(2, "", minval = 1, maxval = 20, inline = "d", group = G_TF)
-float wD    = input.float(4.0, "", minval = 0.1, step = 0.1, inline = "d", group = G_TF)
+bool  use15 = input.bool(true, "Chart TF", inline = "c", group = G_TF, display = display.none)
+int   len15 = input.int(5, "", minval = 2, maxval = 20, inline = "c", group = G_TF, display = display.none)
+float w15   = input.float(1.0, "", minval = 0.1, step = 0.1, inline = "c", group = G_TF, display = display.none)
+bool  use1H = input.bool(true, "1H      ", inline = "h", group = G_TF, display = display.none)
+int   len1H = input.int(4, "", minval = 2, maxval = 20, inline = "h", group = G_TF, display = display.none)
+float w1H   = input.float(2.0, "", minval = 0.1, step = 0.1, inline = "h", group = G_TF, display = display.none)
+bool  use4H = input.bool(true, "4H      ", inline = "f", group = G_TF, display = display.none)
+int   len4H = input.int(3, "", minval = 2, maxval = 20, inline = "f", group = G_TF, display = display.none)
+float w4H   = input.float(3.0, "", minval = 0.1, step = 0.1, inline = "f", group = G_TF, display = display.none)
+bool  useD  = input.bool(true, "Daily   ", inline = "d", group = G_TF, display = display.none)
+int   lenD  = input.int(2, "", minval = 1, maxval = 20, inline = "d", group = G_TF, display = display.none)
+float wD    = input.float(4.0, "", minval = 0.1, step = 0.1, inline = "d", group = G_TF, display = display.none)
 
 string G_KEY  = "2 · Key period levels"
-bool  usePD   = input.bool(true, "PDH / PDL", inline = "k", group = G_KEY)
-bool  usePW   = input.bool(true, "PWH / PWL", inline = "k", group = G_KEY)
-bool  usePM   = input.bool(true, "PMH / PML", inline = "k", group = G_KEY)
-float keyStr  = input.float(6.0, "Key level base strength", minval = 0.5, step = 0.5, group = G_KEY)
+bool  usePD   = input.bool(true, "PDH / PDL", inline = "k", group = G_KEY, display = display.none)
+bool  usePW   = input.bool(true, "PWH / PWL", inline = "k", group = G_KEY, display = display.none)
+bool  usePM   = input.bool(true, "PMH / PML", inline = "k", group = G_KEY, display = display.none)
+float keyStr  = input.float(6.0, "Key level base strength", minval = 0.5, step = 0.5, group = G_KEY, display = display.none)
 
 string G_STR      = "3 · Merge & strength"
-float mergeATR    = input.float(0.35, "Merge tolerance (× ATR)", minval = 0.01, step = 0.05, group = G_STR, tooltip = "Levels on the same side closer than this are merged into one stronger level.")
-float touchATR    = input.float(0.10, "Touch tolerance (× ATR)", minval = 0.0, step = 0.05, group = G_STR)
-float breakATR    = input.float(0.30, "Break-through buffer (× ATR)", minval = 0.0, step = 0.05, group = G_STR, tooltip = "A close beyond the level by this buffer marks it as traded through.")
-float retestBonus = input.float(1.0, "Strength per retest", minval = 0.0, step = 0.25, group = G_STR)
-int   retestCool  = input.int(4, "Retest cooldown (bars)", minval = 1, group = G_STR)
-float solidThr    = input.float(3.0, "Solid threshold", minval = 0.5, step = 0.5, group = G_STR)
-float strongThr   = input.float(6.0, "Strong threshold", minval = 1.0, step = 0.5, group = G_STR)
-float maxStr      = input.float(20.0, "Strength cap", minval = 5.0, step = 1.0, group = G_STR)
-int   maxLevels   = input.int(40, "Max levels in memory", minval = 10, maxval = 80, group = G_STR)
+float mergeATR    = input.float(0.35, "Merge tolerance (× ATR)", minval = 0.01, step = 0.05, group = G_STR, tooltip = "Levels on the same side closer than this are merged into one stronger level.", display = display.none)
+float touchATR    = input.float(0.10, "Touch tolerance (× ATR)", minval = 0.0, step = 0.05, group = G_STR, display = display.none)
+float breakATR    = input.float(0.30, "Break-through buffer (× ATR)", minval = 0.0, step = 0.05, group = G_STR, tooltip = "A close beyond the level by this buffer marks it as traded through.", display = display.none)
+float retestBonus = input.float(1.0, "Strength per retest", minval = 0.0, step = 0.25, group = G_STR, display = display.none)
+int   retestCool  = input.int(4, "Retest cooldown (bars)", minval = 1, group = G_STR, display = display.none)
+float solidThr    = input.float(3.0, "Solid threshold", minval = 0.5, step = 0.5, group = G_STR, display = display.none)
+float strongThr   = input.float(6.0, "Strong threshold", minval = 1.0, step = 0.5, group = G_STR, display = display.none)
+float maxStr      = input.float(20.0, "Strength cap", minval = 5.0, step = 1.0, group = G_STR, display = display.none)
+int   maxLevels   = input.int(40, "Max levels in memory", minval = 10, maxval = 80, group = G_STR, display = display.none)
 
 string G_DEC     = "4 · Decay"
-float halfLife   = input.float(72.0, "Half-life (hours)", minval = 1.0, step = 1.0, group = G_DEC)
-float brokenMult = input.float(6.0, "Traded-through decay speed (×)", minval = 1.0, step = 0.5, group = G_DEC)
-float removeThr  = input.float(0.75, "Remove below strength", minval = 0.1, step = 0.05, group = G_DEC)
+float halfLife   = input.float(72.0, "Half-life (hours)", minval = 1.0, step = 1.0, group = G_DEC, display = display.none)
+float brokenMult = input.float(6.0, "Traded-through decay speed (×)", minval = 1.0, step = 0.5, group = G_DEC, display = display.none)
+float removeThr  = input.float(0.75, "Remove below strength", minval = 0.1, step = 0.05, group = G_DEC, display = display.none)
 
 string G_FIL    = "5 · Display filter"
-bool  freshOnly = input.bool(true, "Fresh-only", group = G_FIL, tooltip = "Only untouched / recently retested, intact levels within the distance below.")
-float freshDATR = input.float(1.5, "Max distance (× Daily ATR)", minval = 0.1, step = 0.1, group = G_FIL)
-int   maxDraw   = input.int(16, "Max levels drawn", minval = 1, maxval = 40, group = G_FIL)
+bool  freshOnly = input.bool(true, "Fresh-only", group = G_FIL, tooltip = "Only untouched / recently retested, intact levels within the distance below.", display = display.none)
+float freshDATR = input.float(1.5, "Max distance (× Daily ATR)", minval = 0.1, step = 0.1, group = G_FIL, display = display.none)
+int   maxDraw   = input.int(16, "Max levels drawn", minval = 1, maxval = 40, group = G_FIL, display = display.none)
 
 string G_VIS    = "6 · Visuals"
-color colSell   = input.color(color.new(color.red, 0), "EQH / sell-side", inline = "v1", group = G_VIS)
-color colBuy    = input.color(color.new(color.green, 0), "EQL / buy-side", inline = "v1", group = G_VIS)
-color colKey    = input.color(color.new(color.orange, 0), "Key levels", inline = "v2", group = G_VIS)
-bool  keyOrange = input.bool(true, "Use for key levels", inline = "v2", group = G_VIS)
-color colZone   = input.color(color.new(color.orange, 82), "Liquidity zone", inline = "v3", group = G_VIS)
-bool  showZones = input.bool(true, "Show zones", inline = "v3", group = G_VIS)
-float zoneATR   = input.float(0.25, "Zone depth (× ATR)", minval = 0.01, step = 0.05, group = G_VIS)
-bool  showLbl   = input.bool(true, "Level labels", group = G_VIS)
-bool  showGrab  = input.bool(true, "GRAB labels", inline = "g", group = G_VIS)
-bool  grabStrong = input.bool(true, "also on Strong levels", inline = "g", group = G_VIS)
-int   lblOff    = input.int(8, "Label offset (bars)", minval = 0, maxval = 100, group = G_VIS)
+color colSell   = input.color(color.new(color.red, 0), "EQH / sell-side", inline = "v1", group = G_VIS, display = display.none)
+color colBuy    = input.color(color.new(color.green, 0), "EQL / buy-side", inline = "v1", group = G_VIS, display = display.none)
+color colKey    = input.color(color.new(color.orange, 0), "Key levels", inline = "v2", group = G_VIS, display = display.none)
+bool  keyOrange = input.bool(true, "Use for key levels", inline = "v2", group = G_VIS, display = display.none)
+color colZone   = input.color(color.new(color.orange, 82), "Liquidity zone", inline = "v3", group = G_VIS, display = display.none)
+bool  showZones = input.bool(true, "Show zones", inline = "v3", group = G_VIS, display = display.none)
+float zoneATR   = input.float(0.25, "Zone depth (× ATR)", minval = 0.01, step = 0.05, group = G_VIS, display = display.none)
+bool  showLbl   = input.bool(true, "Level labels", group = G_VIS, display = display.none)
+bool  showGrab  = input.bool(true, "GRAB labels", inline = "g", group = G_VIS, display = display.none)
+bool  grabStrong = input.bool(true, "also on Strong levels", inline = "g", group = G_VIS, display = display.none)
+int   lblOff    = input.int(8, "Label offset (bars)", minval = 0, maxval = 100, group = G_VIS, display = display.none)
 
 string G_GEX = "7 · GEX (optional)"
-bool   useGex  = input.bool(false, "Show GEX levels", group = G_GEX)
+bool   useGex  = input.bool(false, "Show GEX levels", group = G_GEX, display = display.none)
 string gexTxt  = input.text_area("9=400,10=850,10.5=-300", "Gamma by strike (strike=gamma, comma or newline)", group = G_GEX, display = display.none)
-float  gexMult = input.float(1.0, "Strike → price multiplier", minval = 0.0001, step = 0.1, group = G_GEX, tooltip = "E.g. 10 to map SPY strikes onto SPX, ~40.9 for QQQ → NQ (approx.).")
+float  gexMult = input.float(1.0, "Strike → price multiplier", minval = 0.0001, step = 0.1, group = G_GEX, tooltip = "E.g. 10 to map SPY strikes onto SPX, ~40.9 for QQQ → NQ (approx.).", display = display.none)
 
 string G_ALR   = "8 · Alerts"
-int   acceptN  = input.int(2, "PDH/PDL acceptance closes", minval = 1, maxval = 10, group = G_ALR)
-float nearATR  = input.float(0.5, "Strong-level proximity (× ATR)", minval = 0.05, step = 0.05, group = G_ALR)
+int   acceptN  = input.int(2, "PDH/PDL acceptance closes", minval = 1, maxval = 10, group = G_ALR, display = display.none)
+float nearATR  = input.float(0.5, "Strong-level proximity (× ATR)", minval = 0.05, step = 0.05, group = G_ALR, display = display.none)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES & HELPERS
