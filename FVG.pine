@@ -576,12 +576,12 @@ if barstate.islast
         if not na(hlBot) and (up or showWeak)
             color cb = up ? colBullTxt : colWeak
             lns.push(line.new(hlBotT, hlBot, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, color = cb, width = up ? 3 : 2, style = up ? line.style_solid : line.style_dotted))
-            lbs.push(label.new(time, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_left,
+            lbs.push(label.new(hlBotT, hlBot, (up ? "STRONG LOW  " : "Weak Low  ") + f(hlBot), xloc = xloc.bar_time, style = label.style_label_right,
                  color = up ? cb : color.new(cb, 75), textcolor = up ? color.white : #37474f, size = size.normal, text_formatting = text.format_bold))
         if not na(hlTop) and (not up or showWeak)
             color ct = up ? colWeak : colBearTxt
             lns.push(line.new(hlTopT, hlTop, xEnd(), hlTop, xloc = xloc.bar_time, extend = extend.none, color = ct, width = up ? 2 : 3, style = up ? line.style_dotted : line.style_solid))
-            lbs.push(label.new(time, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_left,
+            lbs.push(label.new(hlTopT, hlTop, (up ? "Weak High  " : "STRONG HIGH  ") + f(hlTop), xloc = xloc.bar_time, style = label.style_label_right,
                  color = up ? color.new(ct, 75) : ct, textcolor = up ? #37474f : color.white, size = size.normal, text_formatting = text.format_bold))
 
 // Strong LOW / HIGH as they stood at the previous bar (the structure moves its low / high with each new extreme,
