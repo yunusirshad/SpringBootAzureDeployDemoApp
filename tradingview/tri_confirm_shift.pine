@@ -1,0 +1,176 @@
+//@version=6
+indicator("Tri-Confirm Trend Shift", shorttitle = "TCTS", overlay = true, max_lines_count = 100, max_labels_count = 200)
+
+// ───────────── Inputs ─────────────
+g1 = "EMA Confirmation"
+fastLen   = input.int(9,   "Fast EMA",  minval = 1, group = g1)
+slowLen   = input.int(21,  "Slow EMA",  minval = 1, group = g1)
+baseLen   = input.int(200, "Baseline EMA (0 = off)", minval = 0, group = g1)
+
+g2 = "Oscillator Confirmation"
+oscType   = input.string("RSI", "Oscillator", options = ["RSI", "MACD", "Both"], group = g2)
+rsiLen    = input.int(14, "RSI Length", minval = 2, group = g2)
+rsiMid    = input.float(50, "RSI Midline", group = g2)
+macdFast  = input.int(12, "MACD Fast", group = g2)
+macdSlow  = input.int(26, "MACD Slow", group = g2)
+macdSig   = input.int(9,  "MACD Signal", group = g2)
+
+g3 = "Trend Clouds (tiered Supertrend)"
+atrLen    = input.int(10,    "ATR Length", minval = 1, group = g3)
+mult1     = input.float(1.5, "Tier 1 Multiplier", step = 0.1, group = g3)
+mult2     = input.float(3.0, "Tier 2 Multiplier", step = 0.1, group = g3)
+
+g4 = "Risk Filters"
+useChop   = input.bool(true, "Block signals in consolidation (ADX)", group = g4)
+adxLen    = input.int(14, "ADX Length", group = g4)
+adxMin    = input.float(20, "Min ADX", group = g4)
+useVol    = input.bool(false, "Require volume spike", group = g4)
+volLen    = input.int(20, "Volume Avg Length", group = g4)
+volMult   = input.float(1.5, "Volume Spike x Avg", step = 0.1, group = g4)
+useStopF  = input.bool(true, "Skip if stop is too wide", group = g4)
+maxStopAtr = input.float(3.0, "Max Stop Distance (x ATR)", step = 0.1, group = g4)
+
+g5 = "Higher-Timeframe Trend"
+useMtf    = input.bool(true, "Require HTF alignment", group = g5)
+htf       = input.timeframe("60", "Higher Timeframe", group = g5)
+
+g6 = "Levels & Display"
+showSR    = input.bool(true, "S/R from EMA crossovers", group = g6)
+maxSR     = input.int(6, "Max S/R levels", minval = 1, maxval = 50, group = g6)
+showTP    = input.bool(true, "Show stop / 1R / 2R on signals", group = g6)
+showDash  = input.bool(true, "Show dashboard", group = g6)
+
+bullCol = color.new(#26a69a, 0)
+bearCol = color.new(#ef5350, 0)
+
+// ───────────── Core calcs ─────────────
+emaFast = ta.ema(close, fastLen)
+emaSlow = ta.ema(close, slowLen)
+emaBase = baseLen > 0 ? ta.ema(close, baseLen) : na
+atr     = ta.atr(atrLen)
+
+// 1) Price confirmation: close beyond both EMAs (and baseline if on), with a directional candle
+priceBull = close > emaFast and close > emaSlow and close > open and (baseLen == 0 or close > emaBase)
+priceBear = close < emaFast and close < emaSlow and close < open and (baseLen == 0 or close < emaBase)
+
+// 2) EMA confirmation
+emaBull = emaFast > emaSlow
+emaBear = emaFast < emaSlow
+
+// 3) Oscillator confirmation
+rsi = ta.rsi(close, rsiLen)
+[macdLine, sigLine, hist] = ta.macd(close, macdFast, macdSlow, macdSig)
+rsiBull  = rsi > rsiMid
+rsiBear  = rsi < rsiMid
+macdBull = macdLine > sigLine and hist > 0
+macdBear = macdLine < sigLine and hist < 0
+oscBull = oscType == "RSI" ? rsiBull : oscType == "MACD" ? macdBull : rsiBull and macdBull
+oscBear = oscType == "RSI" ? rsiBear : oscType == "MACD" ? macdBear : rsiBear and macdBear
+
+// Tiered Supertrend clouds
+[st1, dir1] = ta.supertrend(mult1, atrLen)
+[st2, dir2] = ta.supertrend(mult2, atrLen)
+stBull = dir1 < 0 and dir2 < 0
+stBear = dir1 > 0 and dir2 > 0
+
+// Risk filters
+[diPlus, diMinus, adx] = ta.dmi(adxLen, adxLen)
+trending  = not useChop or adx >= adxMin
+volAvg    = ta.sma(volume, volLen)
+volOK     = not useVol or volume > volAvg * volMult
+stopLong  = st2
+stopShort = st2
+longRiskOK  = not useStopF or (close - stopLong)  <= maxStopAtr * atr
+shortRiskOK = not useStopF or (stopShort - close) <= maxStopAtr * atr
+
+// HTF trend (non-repainting: previous closed HTF bar)
+htfFast = request.security(syminfo.tickerid, htf, ta.ema(close, fastLen)[1], lookahead = barmerge.lookahead_on)
+htfSlow = request.security(syminfo.tickerid, htf, ta.ema(close, slowLen)[1], lookahead = barmerge.lookahead_on)
+htfBull = htfFast > htfSlow
+htfBear = htfFast < htfSlow
+mtfLongOK  = not useMtf or htfBull
+mtfShortOK = not useMtf or htfBear
+
+// ───────────── Signals ─────────────
+longSetup  = priceBull and emaBull and oscBull and stBull and trending and volOK and mtfLongOK and longRiskOK
+shortSetup = priceBear and emaBear and oscBear and stBear and trending and volOK and mtfShortOK and shortRiskOK
+
+var int lastSig = 0   // 1 long, -1 short; one signal per shift
+longSig  = barstate.isconfirmed and longSetup  and lastSig != 1
+shortSig = barstate.isconfirmed and shortSetup and lastSig != -1
+if longSig
+    lastSig := 1
+if shortSig
+    lastSig := -1
+
+// ───────────── Plots: EMAs & clouds ─────────────
+pFast = plot(emaFast, "Fast EMA", color = color.new(emaBull ? bullCol : bearCol, 0), linewidth = 1)
+pSlow = plot(emaSlow, "Slow EMA", color = color.new(emaBull ? bullCol : bearCol, 40), linewidth = 2)
+fill(pFast, pSlow, color = emaBull ? color.new(bullCol, 75) : color.new(bearCol, 75), title = "EMA Cloud")
+plot(emaBase, "Baseline EMA", color = color.new(color.gray, 20), linewidth = 2)
+
+p1 = plot(st1, "Tier 1", color = color.new(dir1 < 0 ? bullCol : bearCol, 60), style = plot.style_linebr)
+p2 = plot(st2, "Tier 2 (stop)", color = color.new(dir2 < 0 ? bullCol : bearCol, 30), style = plot.style_linebr)
+cloudCol = stBull ? color.new(bullCol, 85) : stBear ? color.new(bearCol, 85) : color.new(color.gray, 90)
+fill(p1, p2, color = cloudCol, title = "Trend Cloud")
+
+barcolor(not trending ? color.new(color.gray, 30) : na, title = "Consolidation bars")
+
+plotshape(longSig,  "BUY",  shape.labelup,   location.belowbar, bullCol, text = "BUY",  textcolor = color.white, size = size.small)
+plotshape(shortSig, "SELL", shape.labeldown, location.abovebar, bearCol, text = "SELL", textcolor = color.white, size = size.small)
+
+// ───────────── S/R from EMA crossovers ─────────────
+var array<line>  srLines  = array.new<line>()
+var array<label> srLabels = array.new<label>()
+crossUp = ta.crossover(emaFast, emaSlow)
+crossDn = ta.crossunder(emaFast, emaSlow)
+if showSR and (crossUp or crossDn)
+    lvl = math.avg(emaFast, emaSlow)
+    c   = crossUp ? bullCol : bearCol
+    array.push(srLines, line.new(bar_index, lvl, bar_index + 1, lvl, extend = extend.right, color = color.new(c, 30), style = line.style_dashed))
+    array.push(srLabels, label.new(bar_index, lvl, crossUp ? "S" : "R", style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny))
+    if array.size(srLines) > maxSR
+        line.delete(array.shift(srLines))
+        label.delete(array.shift(srLabels))
+
+// ───────────── Stop / targets on signal ─────────────
+drawLevel(float y, color c, string txt) =>
+    line.new(bar_index, y, bar_index + 15, y, color = c, width = 1)
+    label.new(bar_index + 15, y, txt + " " + str.tostring(y, format.mintick), style = label.style_label_left, color = color.new(c, 100), textcolor = c, size = size.tiny)
+
+if showTP and longSig
+    risk = close - stopLong
+    drawLevel(stopLong, bearCol, "SL")
+    drawLevel(close + risk, bullCol, "1R")
+    drawLevel(close + 2 * risk, bullCol, "2R")
+if showTP and shortSig
+    risk = stopShort - close
+    drawLevel(stopShort, bearCol, "SL")
+    drawLevel(close - risk, bullCol, "1R")
+    drawLevel(close - 2 * risk, bullCol, "2R")
+
+// ───────────── Dashboard ─────────────
+var table dash = table.new(position.top_right, 2, 8, bgcolor = color.new(#131722, 10), border_width = 1)
+cell(int r, string k, bool b, bool s) =>
+    txt = b ? "BULL" : s ? "BEAR" : "—"
+    col = b ? bullCol : s ? bearCol : color.gray
+    table.cell(dash, 0, r, k, text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, r, txt, text_color = col, text_size = size.small)
+if showDash and barstate.islast
+    table.cell(dash, 0, 0, "Tri-Confirm", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 0, lastSig == 1 ? "LONG" : lastSig == -1 ? "SHORT" : "FLAT", text_color = lastSig == 1 ? bullCol : lastSig == -1 ? bearCol : color.gray, text_size = size.small)
+    cell(1, "Price",      priceBull, priceBear)
+    cell(2, "EMA",        emaBull, emaBear)
+    cell(3, "Oscillator", oscBull, oscBear)
+    cell(4, "Cloud",      stBull, stBear)
+    cell(5, "HTF " + htf, htfBull, htfBear)
+    table.cell(dash, 0, 6, "ADX", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 6, str.tostring(adx, "#.0") + (trending ? " trend" : " chop"), text_color = trending ? color.white : color.gray, text_size = size.small)
+    table.cell(dash, 0, 7, "Volume", text_color = color.white, text_size = size.small)
+    table.cell(dash, 1, 7, volOK ? "OK" : "low", text_color = volOK ? color.white : color.gray, text_size = size.small)
+
+// ───────────── Alerts ─────────────
+alertcondition(longSig,  "Tri-Confirm BUY",  "Tri-Confirm BUY on {{ticker}} @ {{close}}")
+alertcondition(shortSig, "Tri-Confirm SELL", "Tri-Confirm SELL on {{ticker}} @ {{close}}")
+alertcondition(crossUp or crossDn, "New EMA-cross S/R level", "New S/R level on {{ticker}}")
+alertcondition(htfBull != htfBull[1], "HTF trend shift", "HTF trend shift on {{ticker}}")
