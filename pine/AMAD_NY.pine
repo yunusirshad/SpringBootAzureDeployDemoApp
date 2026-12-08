@@ -1,0 +1,401 @@
+//@version=6
+indicator("AMAD · New York", "AMAD NY", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// AMAD = Accumulation → Manipulation → Absorption → Distribution, read on the New York session.
+//
+// One clear flow, decided only by CLOSED 1-hour candles, so history shows exactly what you
+// would have seen live (no repainting). Same result on any chart timeframe (1m … 1H … Daily).
+//
+//   1 ACCUMULATION : last night's range (18:00 → 08:00 NY). Tight vs the average NY range = solid.
+//   2 MANIPULATION : New York trades beyond last night's high or low (the stop run).
+//   3 ABSORPTION   : a 1H candle CLOSES back inside last night's range → the stop run failed,
+//                    the bias flips against it.
+//   4 DISTRIBUTION : a 1H candle CLOSES beyond the OTHER side of last night's range → the real move.
+//                    (Or: no reclaim and price closes far beyond the swept side → breakout, same side.)
+//
+// "Done %" per phase = how much of that phase has happened:
+//   ACC  tightness of last night's range        MAN  depth of the stop run
+//   ABS  how far price came back toward the middle of last night's range
+//   DIS  distance travelled toward the target (one average NY range)
+//
+// NEXT DAY = what the flow expects after this session, with the REAL hit rate of that call on
+// this symbol (counted bar by bar over all loaded history, shown in the table).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+grpS  = "Sessions"
+tz    = input.string("America/New_York", "Timezone", group = grpS)
+nySes = input.session("0800-1700", "New York session", group = grpS, tooltip = "Use whole hours: the engine works on 1H candles.")
+onSes = input.session("1800-0800", "Last night (overnight)", group = grpS, tooltip = "Last night's range is the accumulation box. Symbols with no overnight trading (most stocks) use the previous New York session instead.")
+
+grpR = "Rules (% of the average New York range)"
+avgN = input.int(20, "Average NY range: sessions", minval = 5, group = grpR)
+accP = input.float(60, "Accumulation 100% when last night's range ≤", minval = 5, maxval = 100, group = grpR)
+swP  = input.float(10, "Manipulation 100% when the stop run reaches ≥", minval = 1, group = grpR)
+brP  = input.float(35, "Breakout (not a stop run) when a 1H close is beyond by ≥", minval = 5, group = grpR)
+
+grpD    = "Display"
+showBox = input.bool(true, "Boxes and markers", group = grpD)
+showTbl = input.bool(true, "Table", group = grpD)
+tblPos  = input.string(position.bottom_right, "Table position", options = [position.top_left, position.top_right, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = grpD)
+accCol  = input.color(#f9a825, "Accumulation", group = grpD)
+manCol  = input.color(#ba68c8, "Manipulation", group = grpD)
+absCol  = input.color(#42a5f5, "Absorption", group = grpD)
+bullCol = input.color(#00c853, "Distribution bull", group = grpD)
+bearCol = input.color(#ff1744, "Distribution bear", group = grpD)
+
+// ─── Engine: runs on 1H candles ───────────────────────────────────────────────
+clamp01(float x) => math.max(0.0, math.min(1.0, nz(x)))
+
+eng(string nyS, string onS, string tzz, int n, float accK, float swK, float brK, int off) =>
+    inNY  = not na(time(timeframe.period, nyS, tzz))
+    inON  = not na(time(timeframe.period, onS, tzz))
+    newNY = inNY and not inNY[1]
+    newON = inON and not inON[1]
+    vAvg  = ta.sma(nz(volume), 20)[1]
+
+    // last night
+    var float onH  = na
+    var float onL  = na
+    var float onO  = na
+    var float onC  = na
+    var int   onT0 = na
+    if newON
+        onH  := high
+        onL  := low
+        onO  := open
+        onT0 := time
+    else if inON
+        onH := math.max(onH, high)
+        onL := math.min(onL, low)
+    if inON
+        onC := close
+
+    var array<float> rng = array.new<float>()
+    var float nyO    = na
+    var float nyH    = na
+    var float nyL    = na
+    var float nyC    = na
+    var int   nyT0   = na
+    var int   nyT1   = na
+    var float refH   = na
+    var float refL   = na
+    var float refO   = na
+    var float refC   = na
+    var int   refT0  = na
+    var bool  refON  = false
+    var int   st     = 0      // 0 ACC · 1 MAN · 2 ABS · 3 DIS
+    var int   dir    = 0      // +1 bull · -1 bear
+    var int   sw     = 0      // side of the stop run: +1 high · -1 low
+    var float manX   = na
+    var float startX = na
+    var float tgt    = na
+    var float extr   = na
+    var float absV   = na
+    var int   tMan   = na
+    var int   tAbs   = na
+    var int   tDis   = na
+    var bool  sawMan = false
+    var bool  sawAbs = false
+    var bool  absDis = false
+    var int   lastSt  = -1
+    var int   lastDir = 0
+    var float lastH   = na
+    var float lastL   = na
+    var int   call    = 0
+    var int   callSrc = -1
+    var float callH   = na
+    var float callL   = na
+    // backtest counters
+    var int cD  = 0
+    var int hD  = 0
+    var int gD  = 0
+    var int cA  = 0
+    var int hA  = 0
+    var int gA  = 0
+    var int fM  = 0
+    var int fMA = 0
+    var int fA  = 0
+    var int fAD = 0
+
+    if newNY
+        if not na(nyO)
+            // 1. close the previous session: average range + score yesterday's call against it
+            rng.push(nyH - nyL)
+            if rng.size() > n
+                rng.shift()
+            if call != 0
+                bool hit = call > 0 ? nyC > nyO : nyC < nyO          // session closed in the called direction
+                bool tg  = call > 0 ? nyH > callH : nyL < callL      // broke the previous session's high / low
+                if callSrc == 3
+                    cD += 1
+                    hD += hit ? 1 : 0
+                    gD += tg ? 1 : 0
+                else
+                    cA += 1
+                    hA += hit ? 1 : 0
+                    gA += tg ? 1 : 0
+            if sawMan
+                fM  += 1
+                fMA += sawAbs ? 1 : 0
+            if sawAbs
+                fA  += 1
+                fAD += absDis ? 1 : 0
+            // 2. the call for the session that starts now
+            lastSt  := st
+            lastDir := dir
+            lastH   := nyH
+            lastL   := nyL
+            call    := st >= 2 ? dir : 0
+            callSrc := st
+            callH   := nyH
+            callL   := nyL
+        // accumulation box = last night, or the previous NY session when there was no night trading
+        bool hasON = not na(onT0) and (na(nyT0) or onT0 > nyT0)
+        refON  := hasON
+        refH   := hasON ? onH : nyH
+        refL   := hasON ? onL : nyL
+        refO   := hasON ? onO : nyO
+        refC   := hasON ? onC : nyC
+        refT0  := hasON ? onT0 : nyT0
+        nyO    := open
+        nyH    := high
+        nyL    := low
+        nyC    := close
+        nyT0   := time
+        st     := 0
+        dir    := 0
+        sw     := 0
+        manX   := na
+        startX := na
+        tgt    := na
+        extr   := na
+        absV   := na
+        tMan   := na
+        tAbs   := na
+        tDis   := na
+        sawMan := false
+        sawAbs := false
+        absDis := false
+    else if inNY
+        nyH := math.max(nyH, high)
+        nyL := math.min(nyL, low)
+        nyC := close
+
+    avgR = rng.size() >= 5 ? rng.avg() : na
+    mid  = (refH + refL) / 2
+
+    if inNY
+        nyT1 := time_close
+        if not na(refH) and not na(avgR) and avgR > 0
+            if st == 0
+                dir := close >= mid ? 1 : -1
+                if high > refH or low < refL
+                    sw     := high > refH and low < refL ? (close >= mid ? -1 : 1) : high > refH ? 1 : -1
+                    manX   := sw > 0 ? high : low
+                    tMan   := time
+                    sawMan := true
+                    st     := 1
+            if st == 1
+                manX := sw > 0 ? math.max(manX, high) : math.min(manX, low)
+                dir  := sw
+                bool  backIn = sw > 0 ? close < refH : close > refL
+                float beyond = sw > 0 ? close - refH : refL - close
+                if backIn
+                    st     := 2
+                    dir    := -sw
+                    tAbs   := time
+                    sawAbs := true
+                    absV   := vAvg > 0 ? volume / vAvg : na
+                    extr   := close
+                else if beyond >= brK * avgR
+                    st     := 3
+                    dir    := sw
+                    tDis   := time
+                    startX := sw > 0 ? refH : refL
+                    tgt    := startX + dir * avgR
+                    extr   := close
+            else if st == 2
+                extr := dir > 0 ? math.max(extr, high) : math.min(extr, low)
+                if (dir > 0 and close > refH) or (dir < 0 and close < refL)
+                    st     := 3
+                    tDis   := time
+                    startX := manX
+                    tgt    := manX + dir * avgR
+                    absDis := true
+                else if (dir > 0 and close < refL) or (dir < 0 and close > refH)
+                    // absorption failed: the swept side broke again → new stop run
+                    sw   := -dir
+                    dir  := sw
+                    manX := sw > 0 ? high : low
+                    tMan := time
+                    st   := 1
+            else if st == 3
+                extr := dir > 0 ? math.max(extr, high) : math.min(extr, low)
+                if (dir > 0 and close < refL) or (dir < 0 and close > refH)
+                    dir    := -dir
+                    startX := dir > 0 ? refH : refL
+                    tgt    := startX + dir * avgR
+                    tDis   := time
+                    extr   := close
+
+    float accPct = na(refH) or na(avgR) ? na : clamp01((1.2 - (refH - refL) / avgR) / (1.2 - accK))
+    float manPct = st == 0 or na(manX) or na(avgR) ? 0.0 : clamp01((sw > 0 ? manX - refH : refL - manX) / (swK * avgR))
+    float absPct = st >= 2 and not na(tAbs) and not na(extr) and manX != mid ? clamp01(math.abs(extr - manX) / math.abs(manX - mid)) : 0.0
+    float disPct = st == 3 and not na(startX) and not na(avgR) ? clamp01((extr - startX) * dir / avgR) : 0.0
+
+    [st[off], dir[off], sw[off], refH[off], refL[off], refO[off], refC[off], refT0[off], refON[off],
+     nyO[off], nyH[off], nyL[off], nyC[off], nyT0[off], nyT1[off],
+     manX[off], tMan[off], tAbs[off], tDis[off], tgt[off], absV[off], avgR[off],
+     accPct[off], manPct[off], absPct[off], disPct[off],
+     lastSt[off], lastDir[off], lastH[off], lastL[off],
+     cD[off], hD[off], gD[off], cA[off], hA[off], gA[off], fM[off], fMA[off], fA[off], fAD[off], inNY[off]]
+
+// Below 1H: read the LAST CLOSED hour (never repaints). 1H and above: the hour as it closes.
+small = timeframe.in_seconds(timeframe.period) < 3600
+off   = small ? 1 : 0
+[st, dir, sw, refH, refL, refO, refC, refT0, refON,
+ nyO, nyH, nyL, nyC, nyT0, nyT1,
+ manX, tMan, tAbs, tDis, tgt, absV, avgR,
+ accPct, manPct, absPct, disPct,
+ lastSt, lastDir, lastH, lastL,
+ cD, hD, gD, cA, hA, gA, fM, fMA, fA, fAD, inNY] = request.security(syminfo.tickerid, "60", eng(nySes, onSes, tz, avgN, accP / 100, swP / 100, brP / 100, off), lookahead = small ? barmerge.lookahead_on : barmerge.lookahead_off)
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+phName(int s) => s == 0 ? "ACCUMULATION" : s == 1 ? "MANIPULATION" : s == 2 ? "ABSORPTION" : s == 3 ? "DISTRIBUTION" : "—"
+phCol(int s, int d) => s == 0 ? accCol : s == 1 ? manCol : s == 2 ? absCol : d > 0 ? bullCol : bearCol
+dTxt(int d) => d > 0 ? "▲ BULL" : d < 0 ? "▼ BEAR" : "◆"
+fmt(float x) => str.tostring(x, format.mintick)
+pct(float x) => str.tostring(math.round(nz(x) * 100)) + "%"
+grade(float x) => nz(x) >= 0.999 ? "SOLID" : nz(x) >= 0.5 ? "OK" : nz(x) > 0 ? "WEAK" : "—"
+hhmm(int t) => na(t) ? "" : str.format_time(t, "HH:mm", tz)
+rate(int h, int c) => c > 0 ? str.tostring(math.round(100.0 * h / c)) + "% (" + str.tostring(h) + "/" + str.tostring(c) + ")" : "n/a"
+
+nextTxt(int s, int d, float H, float L) =>
+    string t = ""
+    if s == 3
+        t := "Expect " + dTxt(d) + " continuation: quiet night (ACC) → sweep " + (d > 0 ? "down" : "up") + " (MAN) → push " + (d > 0 ? "above " + fmt(H) : "below " + fmt(L))
+    else if s == 2
+        t := "Expect DISTRIBUTION " + dTxt(d) + ": absorption done, move " + (d > 0 ? "above " + fmt(H) : "below " + fmt(L))
+    else if s == 1
+        t := "No call: stop run not resolved. Reclaim → opposite move · hold beyond → breakout"
+    else
+        t := "No call: inside day. Expect MANIPULATION (a sweep) of " + fmt(H) + " or " + fmt(L)
+    t
+
+// ─── Chart drawing ────────────────────────────────────────────────────────────
+var box   accBx = na
+var box   nyBx  = na
+var line  tgLn  = na
+var label mLb   = na
+var int   curT0 = na
+var int   seenM = na
+var int   seenA = na
+var int   seenD = na
+
+if showBox and not na(nyT0) and not na(refH) and not na(refT0)
+    color nyBg = st >= 2 ? color.new(dir > 0 ? bullCol : bearCol, 88) : na
+    if nz(nyT0) != nz(curT0)
+        curT0 := nyT0
+        accBx := box.new(refT0, refH, nyT1, refL, xloc = xloc.bar_time, border_color = accCol, border_style = line.style_dashed, bgcolor = color.new(accCol, 92))
+        label.new(refT0, refH, (refON ? "LAST NIGHT" : "PREV NY") + " · ACC " + pct(accPct), xloc = xloc.bar_time, style = label.style_label_lower_left, color = color.new(accCol, 20), textcolor = color.black, size = size.tiny)
+        nyBx := box.new(nyT0, nyH, nyT1, nyL, xloc = xloc.bar_time, border_color = phCol(st, dir), border_width = 2, bgcolor = nyBg)
+        tgLn := na
+        mLb  := na
+    else
+        accBx.set_right(nyT1)
+        nyBx.set_lefttop(nyT0, nyH)
+        nyBx.set_rightbottom(nyT1, nyL)
+        nyBx.set_border_color(phCol(st, dir))
+        nyBx.set_bgcolor(nyBg)
+    if not na(tMan) and nz(tMan) != nz(seenM)
+        seenM := tMan
+        mLb := label.new(tMan, manX, "M stop run", xloc = xloc.bar_time, style = sw > 0 ? label.style_label_down : label.style_label_up, color = color.new(manCol, 10), textcolor = color.white, size = size.tiny)
+    else if not na(mLb) and not na(manX)
+        mLb.set_y(manX)
+    if not na(tAbs) and nz(tAbs) != nz(seenA)
+        seenA := tAbs
+        label.new(tAbs, sw > 0 ? refH : refL, "Ab " + dTxt(dir), xloc = xloc.bar_time, style = sw > 0 ? label.style_label_up : label.style_label_down, color = color.new(absCol, 10), textcolor = color.white, size = size.tiny)
+    if not na(tDis) and nz(tDis) != nz(seenD)
+        seenD := tDis
+        label.new(tDis, dir > 0 ? refH : refL, "D " + dTxt(dir), xloc = xloc.bar_time, style = dir > 0 ? label.style_label_up : label.style_label_down, color = color.new(dir > 0 ? bullCol : bearCol, 10), textcolor = color.white, size = size.tiny)
+        tgLn := line.new(tDis, tgt, nyT1, tgt, xloc = xloc.bar_time, color = dir > 0 ? bullCol : bearCol, style = line.style_dashed, width = 1)
+    else if not na(tgLn)
+        tgLn.set_x2(nyT1)
+        tgLn.set_y1(tgt)
+        tgLn.set_y2(tgt)
+
+// ─── Table ────────────────────────────────────────────────────────────────────
+var table tb = table.new(tblPos, 5, 9, bgcolor = color.new(#131722, 5), border_width = 1, border_color = color.new(color.gray, 60))
+if barstate.isfirst and showTbl
+    for r = 2 to 8
+        table.merge_cells(tb, 1, r, 4, r)
+
+cellTxt(int i) => i == 0 ? pct(accPct) + " " + grade(accPct) : i == 1 ? pct(manPct) + " " + grade(manPct) : i == 2 ? (st == 3 and na(tAbs) ? "skipped" : pct(absPct) + " " + grade(absPct)) : pct(disPct) + " " + grade(disPct)
+
+if showTbl and barstate.islast
+    sm = size.small
+    table.cell(tb, 0, 0, "AMAD · NEW YORK", text_color = color.white, bgcolor = color.new(#6a1b9a, 0), text_size = sm, text_halign = text.align_left)
+    for i = 0 to 3
+        color c = phCol(i, dir)
+        table.cell(tb, i + 1, 0, i == 0 ? "1 ACC" : i == 1 ? "2 MAN" : i == 2 ? "3 ABS" : "4 DIS", text_color = color.white, bgcolor = color.new(c, 35), text_size = sm)
+        bool cur  = i == st
+        bool past = i < st
+        table.cell(tb, i + 1, 1, cellTxt(i), text_color = cur or past ? color.white : color.gray, bgcolor = cur ? color.new(c, 5) : past ? color.new(c, 60) : na, text_size = sm)
+    table.cell(tb, 0, 1, "Done (today)", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+
+    string pos = close > refH ? "above" : close < refL ? "below" : "inside"
+    table.cell(tb, 0, 2, refON ? "Last night" : "Prev NY (no night)", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 2, fmt(refH) + " – " + fmt(refL) + " · " + pct((refH - refL) / avgR) + " of avg NY range · " + (refC >= refO ? "▲ closed up" : "▼ closed down") + " · accumulation " + grade(accPct), text_color = color.white, bgcolor = color.new(accCol, 70), text_size = sm, text_halign = text.align_left)
+
+    string evT = st == 1 ? hhmm(tMan) : st == 2 ? hhmm(tAbs) : st == 3 ? hhmm(tDis) : ""
+    table.cell(tb, 0, 3, "Now", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 3, (inNY ? "" : "session closed · ") + phName(st) + " " + dTxt(dir) + (evT != "" ? " since " + evT : "") + " · price " + fmt(close) + " " + pos + " last night · NY range used " + pct((nyH - nyL) / avgR), text_color = color.white, bgcolor = color.new(phCol(st, dir), 25), text_size = sm, text_halign = text.align_left)
+
+    string lv = ""
+    if st == 0
+        lv := "Watch the stop run: above " + fmt(refH) + " or below " + fmt(refL)
+    else if st == 1
+        lv := "Stop run at " + fmt(manX) + ". 1H close back " + (sw > 0 ? "below " + fmt(refH) : "above " + fmt(refL)) + " = ABSORPTION " + dTxt(-sw) + " · close " + str.tostring(brP) + "% of avg beyond = breakout"
+    else if st == 2
+        lv := "Confirm DISTRIBUTION " + dTxt(dir) + ": 1H close " + (dir > 0 ? "above " + fmt(refH) : "below " + fmt(refL)) + " · invalid: 1H close " + (dir > 0 ? "below " + fmt(refL) : "above " + fmt(refH))
+    else
+        lv := "Target " + fmt(tgt) + " · " + pct(disPct) + " done · invalid: 1H close " + (dir > 0 ? "below " + fmt(refL) : "above " + fmt(refH))
+    table.cell(tb, 0, 4, "Levels", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 4, lv, text_color = color.white, text_size = sm, text_halign = text.align_left)
+
+    table.cell(tb, 0, 5, "Yesterday (NY)", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 5, lastSt < 0 ? "n/a" : "ended in " + phName(lastSt) + " " + dTxt(lastDir) + " · H " + fmt(lastH) + " · L " + fmt(lastL), text_color = color.white, bgcolor = lastSt < 0 ? na : color.new(phCol(lastSt, lastDir), 60), text_size = sm, text_halign = text.align_left)
+
+    string hist = st == 3 ? " · history: " + rate(hD, cD) + " right" : st == 2 ? " · history: " + rate(hA, cA) + " right" : ""
+    table.cell(tb, 0, 6, inNY ? "Next day (if it ends now)" : "Next day", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 6, nextTxt(st, dir, nyH, nyL) + hist, text_color = color.white, bgcolor = st >= 2 ? color.new(dir > 0 ? bullCol : bearCol, 30) : color.new(color.gray, 50), text_size = sm, text_halign = text.align_left, text_formatting = text.format_bold)
+
+    table.cell(tb, 0, 7, "Backtest: next day", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 7, "after DISTRIBUTION: closed same way " + rate(hD, cD) + ", broke the high/low " + rate(gD, cD) + "  |  after ABSORPTION: " + rate(hA, cA) + ", " + rate(gA, cA), text_color = color.white, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 0, 8, "Backtest: same day", text_color = color.silver, text_size = sm, text_halign = text.align_left)
+    table.cell(tb, 1, 8, "stop run → absorption " + rate(fMA, fM) + "  |  absorption → distribution " + rate(fAD, fA), text_color = color.white, text_size = sm, text_halign = text.align_left)
+
+// ─── Data Window + alerts ────────────────────────────────────────────────────
+plot(st, "Phase (0 ACC · 1 MAN · 2 ABS · 3 DIS)", display = display.data_window)
+plot(dir, "Direction (+1 bull · -1 bear)", display = display.data_window)
+plot(cD > 0 ? 100.0 * hD / cD : na, "Hit% next day after DIS (closed same way)", display = display.data_window)
+plot(cD > 0 ? 100.0 * gD / cD : na, "Hit% next day after DIS (broke high/low)", display = display.data_window)
+plot(cD, "Calls after DIS", display = display.data_window)
+plot(cA > 0 ? 100.0 * hA / cA : na, "Hit% next day after ABS (closed same way)", display = display.data_window)
+plot(cA > 0 ? 100.0 * gA / cA : na, "Hit% next day after ABS (broke high/low)", display = display.data_window)
+plot(cA, "Calls after ABS", display = display.data_window)
+plot(fM > 0 ? 100.0 * fMA / fM : na, "Same day: stop run → absorption %", display = display.data_window)
+plot(fA > 0 ? 100.0 * fAD / fA : na, "Same day: absorption → distribution %", display = display.data_window)
+plot(fA, "Absorption days", display = display.data_window)
+
+bool newMan  = st == 1 and (st[1] != 1 or nz(tMan) != nz(tMan[1]))
+bool newAbsU = st == 2 and dir > 0 and not (st[1] == 2 and dir[1] > 0)
+bool newAbsD = st == 2 and dir < 0 and not (st[1] == 2 and dir[1] < 0)
+bool newDisU = st == 3 and dir > 0 and not (st[1] == 3 and dir[1] > 0)
+bool newDisD = st == 3 and dir < 0 and not (st[1] == 3 and dir[1] < 0)
+alertcondition(barstate.isconfirmed and newMan,  "Manipulation (stop run)", "{{ticker}} NY stop run of last night's range at {{close}}")
+alertcondition(barstate.isconfirmed and newAbsU, "Bull Absorption", "{{ticker}} BULL ABSORPTION: low swept and reclaimed, next DISTRIBUTION ▲ at {{close}}")
+alertcondition(barstate.isconfirmed and newAbsD, "Bear Absorption", "{{ticker}} BEAR ABSORPTION: high swept and reclaimed, next DISTRIBUTION ▼ at {{close}}")
+alertcondition(barstate.isconfirmed and newDisU, "Bull Distribution", "{{ticker}} BULL DISTRIBUTION confirmed at {{close}}")
+alertcondition(barstate.isconfirmed and newDisD, "Bear Distribution", "{{ticker}} BEAR DISTRIBUTION confirmed at {{close}}")
