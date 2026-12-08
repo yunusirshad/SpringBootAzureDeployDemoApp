@@ -1,0 +1,209 @@
+//@version=6
+indicator("NY Reclaim", "NY Reclaim", overlay = true)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// One setup. New York runs last night's high or low, then a 1H candle CLOSES back
+// inside last night's range → trade back the other way.
+//   Entry   the close of that 1H candle
+//   Stop    the extreme of the run
+//   T1      the middle of last night's range        T2  the other side of last night's range
+//   Exit    at the end of the New York session if neither stop nor T2 was hit
+// One trade per day. Decided on closed 1H candles only (no repainting).
+// The table shows the live signal and the real results of every past signal on this symbol.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+tz     = input.string("America/New_York", "Timezone", display = display.none)
+nySes  = input.session("0800-1700", "New York session", display = display.none, tooltip = "Use whole hours: the engine works on 1H candles.")
+onSes  = input.session("1800-0800", "Last night", display = display.none, tooltip = "Symbols with no night trading (most stocks) use the previous New York session instead.")
+tblPos = input.string(position.bottom_right, "Table position", options = [position.top_left, position.top_right, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], display = display.none)
+
+eng(string nyS, string onS, string tzz, int off) =>
+    inNY  = not na(time(timeframe.period, nyS, tzz))
+    inON  = not na(time(timeframe.period, onS, tzz))
+    newNY = inNY and not inNY[1]
+    newON = inON and not inON[1]
+    endNY = not inNY and inNY[1]
+
+    var float onH  = na
+    var float onL  = na
+    var int   onT0 = na
+    if newON
+        onH  := high
+        onL  := low
+        onT0 := time
+    else if inON
+        onH := math.max(onH, high)
+        onL := math.min(onL, low)
+
+    var float nyH   = na
+    var float nyL   = na
+    var int   nyT0  = na
+    var float H     = na
+    var float L     = na
+    var bool  night = false
+    var int   sw    = 0       // run side: +1 high · -1 low
+    var float ext   = na      // extreme of the run
+    var bool  ran   = false
+    var bool  taken = false
+    var int   pos   = 0       // open trade: +1 long · -1 short
+    var int   tdir  = 0       // today's trade direction
+    var float ent   = na
+    var float stp   = na
+    var float t1    = na
+    var float t2    = na
+    var float risk  = na
+    var bool  got1  = false
+    var int   res   = 0       // 0 none · 1 open · 2 T1 hit · 3 T2 hit · 4 stopped · 5 closed at session end
+    // history
+    var int   nD  = 0
+    var int   nRun = 0
+    var int   nRec = 0
+    var int   nT  = 0
+    var int   nT1 = 0
+    var int   nT2 = 0
+    var int   nSL = 0
+    var float sR1 = 0.0
+    var float sR2 = 0.0
+
+    // session over with a trade still open → close it at the last New York close
+    if endNY and pos != 0
+        float r = (close[1] - ent) * pos / risk
+        sR2 += r
+        if not got1
+            sR1 += r
+        res := 5
+        pos := 0
+
+    if newNY
+        if not na(H)
+            nD   += 1
+            nRun += ran ? 1 : 0
+            nRec += taken ? 1 : 0
+        if pos != 0
+            float r = (close[1] - ent) * pos / risk
+            sR2 += r
+            if not got1
+                sR1 += r
+            pos := 0
+        bool hasON = not na(onT0) and (na(nyT0) or onT0 > nyT0)
+        night := hasON
+        H     := hasON ? onH : nyH
+        L     := hasON ? onL : nyL
+        nyH   := high
+        nyL   := low
+        nyT0  := time
+        sw    := 0
+        ext   := na
+        ran   := false
+        taken := false
+        tdir  := 0
+        res   := 0
+        got1  := false
+    else if inNY
+        nyH := math.max(nyH, high)
+        nyL := math.min(nyL, low)
+
+    if inNY and not na(H)
+        // 1. manage the open trade (stop first when both are touched in one candle)
+        if pos != 0
+            bool hitS = pos > 0 ? low <= stp : high >= stp
+            bool hitA = pos > 0 ? high >= t1 : low <= t1
+            bool hitB = pos > 0 ? high >= t2 : low <= t2
+            if hitS
+                sR2 -= 1
+                if not got1
+                    sR1 -= 1
+                    nSL += 1
+                res := 4
+                pos := 0
+            else
+                if hitA and not got1
+                    got1 := true
+                    nT1  += 1
+                    sR1  += (t1 - ent) * pos / risk
+                    res  := 2
+                if hitB
+                    nT2 += 1
+                    sR2 += (t2 - ent) * pos / risk
+                    res := 3
+                    pos := 0
+        // 2. the run and the reclaim
+        if not taken
+            if sw == 0 and (high > H or low < L)
+                sw  := high > H and low < L ? (close >= (H + L) / 2 ? -1 : 1) : high > H ? 1 : -1
+                ext := sw > 0 ? high : low
+                ran := true
+            if sw != 0
+                ext := sw > 0 ? math.max(ext, high) : math.min(ext, low)
+                if sw > 0 ? close < H : close > L
+                    taken := true
+                    tdir  := -sw
+                    ent   := close
+                    stp   := ext
+                    risk  := math.abs(ent - stp)
+                    float mid = (H + L) / 2
+                    t2    := sw > 0 ? L : H
+                    t1    := (mid - ent) * tdir > 0 ? mid : t2
+                    got1  := false
+                    if risk > 0
+                        pos := tdir
+                        nT  += 1
+                        res := 1
+
+    [H[off], L[off], night[off], sw[off], ext[off], taken[off], tdir[off], pos[off], ent[off], stp[off], t1[off], t2[off], risk[off], res[off], inNY[off],
+     nD[off], nRun[off], nRec[off], nT[off], nT1[off], nT2[off], nSL[off], sR1[off], sR2[off]]
+
+small = timeframe.in_seconds(timeframe.period) < 3600
+off   = small ? 1 : 0
+[H, L, night, sw, ext, taken, tdir, pos, ent, stp, t1, t2, risk, res, inNY,
+ nD, nRun, nRec, nT, nT1, nT2, nSL, sR1, sR2] = request.security(syminfo.tickerid, "60", eng(nySes, onSes, tz, off), lookahead = small ? barmerge.lookahead_on : barmerge.lookahead_off)
+
+// ─── Table ────────────────────────────────────────────────────────────────────
+fmt(float x) => str.tostring(x, format.mintick)
+pc(int h, int c) => c > 0 ? str.tostring(math.round(100.0 * h / c)) + "%" : "—"
+rr(float x) => (x >= 0 ? "+" : "") + str.tostring(x, "0.00") + "R"
+side(int d) => d > 0 ? "LONG ▲" : "SHORT ▼"
+
+var table tb = table.new(tblPos, 2, 4, bgcolor = color.new(#131722, 10), border_width = 1, border_color = color.new(color.gray, 70))
+row(int r, string k, string v, color bg) =>
+    table.cell(tb, 0, r, k, text_color = color.gray, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, r, v, text_color = color.white, bgcolor = bg, text_size = size.small, text_halign = text.align_left)
+
+if barstate.islast and not na(H)
+    row(0, night ? "Last night" : "Prev NY", "high " + fmt(H) + "  ·  low " + fmt(L), na)
+
+    string now = ""
+    color  bg  = na
+    if taken and risk > 0
+        string stTx = res == 1 ? "open " + rr((close - ent) * tdir / risk) : res == 2 ? "T1 hit, running to T2" : res == 3 ? "T2 hit ✓" : res == 4 ? "stopped ✗" : "closed at session end"
+        now := side(tdir) + " " + fmt(ent) + "  · stop " + fmt(stp) + "  · T1 " + fmt(t1) + "  · T2 " + fmt(t2) + "  ·  " + stTx
+        bg  := color.new(tdir > 0 ? #00c853 : #ff1744, res == 4 ? 70 : 35)
+    else if sw != 0 and inNY
+        now := (sw > 0 ? "HIGH run to " : "LOW run to ") + fmt(ext) + "  ·  " + side(-sw) + " if a 1H candle closes " + (sw > 0 ? "below " + fmt(H) : "above " + fmt(L))
+        bg  := color.new(#ba68c8, 30)
+    else if inNY
+        now := "waiting for a run of " + fmt(H) + " or " + fmt(L)
+    else
+        now := "outside New York · next session watches " + fmt(H) + " / " + fmt(L)
+    row(1, "Now", now, bg)
+
+    row(2, "History", "run → reclaim " + pc(nRec, nRun) + "  ·  trades " + str.tostring(nT) + "  ·  T1 " + pc(nT1, nT) + "  ·  T2 " + pc(nT2, nT) + "  ·  stopped " + pc(nSL, nT), na)
+    float a1 = nT > 0 ? sR1 / nT : na
+    float a2 = nT > 0 ? sR2 / nT : na
+    row(3, "Avg per trade", nT > 0 ? "exit at T1 " + rr(a1) + "  ·  hold to T2 " + rr(a2) : "no trades yet", nT > 0 ? color.new(math.max(a1, a2) > 0 ? #00c853 : #ff1744, 55) : na)
+
+// ─── Data Window + alerts ────────────────────────────────────────────────────
+plot(nRun > 0 ? 100.0 * nRec / nRun : na, "Run → reclaim %", display = display.data_window)
+plot(nT, "Trades", display = display.data_window)
+plot(nT > 0 ? 100.0 * nT1 / nT : na, "T1 %", display = display.data_window)
+plot(nT > 0 ? 100.0 * nT2 / nT : na, "T2 %", display = display.data_window)
+plot(nT > 0 ? 100.0 * nSL / nT : na, "Stopped %", display = display.data_window)
+plot(nT > 0 ? sR1 / nT : na, "Avg R exit at T1", display = display.data_window)
+plot(nT > 0 ? sR2 / nT : na, "Avg R hold to T2", display = display.data_window)
+
+bool newRun = sw != 0 and sw[1] == 0 and inNY
+bool newSig = taken and not taken[1] and risk > 0
+alertcondition(barstate.isconfirmed and newRun and sw > 0, "High run", "{{ticker}} New York ran last night's HIGH. Watch for a 1H close back below it.")
+alertcondition(barstate.isconfirmed and newRun and sw < 0, "Low run", "{{ticker}} New York ran last night's LOW. Watch for a 1H close back above it.")
+alertcondition(barstate.isconfirmed and newSig and tdir > 0, "Long reclaim", "{{ticker}} LONG: low run and reclaimed at {{close}}")
+alertcondition(barstate.isconfirmed and newSig and tdir < 0, "Short reclaim", "{{ticker}} SHORT: high run and reclaimed at {{close}}")
