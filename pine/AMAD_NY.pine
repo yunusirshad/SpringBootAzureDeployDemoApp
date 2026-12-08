@@ -1,5 +1,5 @@
 //@version=6
-indicator("AMAD", "AMAD", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 50)
+indicator("AMAD", "AMAD", overlay = true)
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // AMAD · New York session, read on closed 1H candles (no repainting).
@@ -15,7 +15,7 @@ indicator("AMAD", "AMAD", overlay = true, max_boxes_count = 500, max_labels_coun
 grpS  = "Sessions"
 tz    = input.string("America/New_York", "Timezone", group = grpS, display = display.none)
 nySes = input.session("0800-1700", "New York session", group = grpS, tooltip = "Use whole hours: the engine works on 1H candles.", display = display.none)
-onSes = input.session("1800-0800", "Last night (overnight)", group = grpS, tooltip = "Last night's range is the accumulation box. Symbols with no overnight trading (most stocks) use the previous New York session instead.", display = display.none)
+onSes = input.session("1800-0800", "Last night (overnight)", group = grpS, tooltip = "Last night's range is the accumulation range. Symbols with no overnight trading (most stocks) use the previous New York session instead.", display = display.none)
 
 grpR = "Rules (% of the average New York range)"
 avgN = input.int(20, "Average NY range: sessions", minval = 5, group = grpR, display = display.none)
@@ -25,7 +25,6 @@ brP  = input.float(35, "Breakout (not a stop run) when a 1H close is beyond by �
 edge = input.float(55, "Show a next-day direction only when history ≥ (%)", minval = 50, maxval = 90, group = grpR, display = display.none)
 
 grpD    = "Display"
-showBox = input.bool(true, "Boxes", group = grpD, display = display.none)
 showTbl = input.bool(true, "Table", group = grpD, display = display.none)
 tblPos  = input.string(position.bottom_right, "Table position", options = [position.top_left, position.top_right, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = grpD, display = display.none)
 accCol  = input.color(#f9a825, "Accumulation", group = grpD, display = display.none)
@@ -259,40 +258,6 @@ phCol(int s, int d) => s == 0 ? accCol : s == 1 ? manCol : s == 2 ? absCol : d >
 arrow(int d) => d > 0 ? "▲" : d < 0 ? "▼" : ""
 fmt(float x) => str.tostring(x, format.mintick)
 pct(float x) => na(x) ? "—" : str.tostring(math.round(x * 100)) + "%"
-
-// ─── Chart: last night box + NY box with ONE label ────────────────────────────
-var box   onBx  = na
-var box   nyBx  = na
-var label nyLb  = na
-var int   curT0 = na
-
-if showBox and not na(nyT0) and not na(refH) and not na(refT0)
-    color  c  = phCol(st, dir)
-    string tx = phName(st) + " " + arrow(dir)
-    if nz(nyT0) != nz(curT0)
-        curT0 := nyT0
-        onBx := box.new(refT0, refH, nyT0, refL, xloc = xloc.bar_time, border_color = color.new(accCol, 40), border_style = line.style_dotted, bgcolor = color.new(accCol, 93))
-        nyBx := box.new(nyT0, nyH, nyT1, nyL, xloc = xloc.bar_time, border_color = c, border_width = 1, bgcolor = color.new(c, 92))
-        nyLb := label.new(nyT0, nyH, tx, xloc = xloc.bar_time, style = label.style_label_lower_left, color = color.new(c, 20), textcolor = color.white, size = size.small)
-    else
-        nyBx.set_lefttop(nyT0, nyH)
-        nyBx.set_rightbottom(nyT1, nyL)
-        nyBx.set_border_color(c)
-        nyBx.set_bgcolor(color.new(c, 92))
-        nyLb.set_y(nyH)
-        nyLb.set_text(tx)
-        nyLb.set_color(color.new(c, 20))
-
-var line  tLn = na
-var label tLb = na
-if showBox and barstate.islast and not na(avgR) and st > 0 and dir != 0
-    float tx2 = dir > 0 ? nyL + avgR : nyH - avgR
-    float tY  = st == 3 and (dir > 0 ? tgt > tx2 : tgt < tx2) ? tgt : tx2
-    color tc  = dir > 0 ? bullCol : bearCol
-    line.delete(tLn)
-    label.delete(tLb)
-    tLn := line.new(nyT0, tY, nyT1, tY, xloc = xloc.bar_time, color = tc, style = line.style_dashed, extend = extend.right)
-    tLb := label.new(nyT1, tY, "target " + fmt(tY), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(tc, 30), textcolor = color.white, size = size.tiny)
 
 // ─── Table ────────────────────────────────────────────────────────────────────
 var table tb = table.new(tblPos, 2, 6, bgcolor = color.new(#131722, 10), border_width = 1, border_color = color.new(color.gray, 70))
