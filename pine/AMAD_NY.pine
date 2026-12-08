@@ -1,5 +1,5 @@
 //@version=6
-indicator("AMAD · New York", "AMAD NY", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500)
+indicator("AMAD", "AMAD", overlay = true, max_boxes_count = 500, max_labels_count = 500, max_lines_count = 500)
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // AMAD = Accumulation → Manipulation → Absorption → Distribution, read on the New York session.
@@ -24,25 +24,25 @@ indicator("AMAD · New York", "AMAD NY", overlay = true, max_boxes_count = 500, 
 // ═══════════════════════════════════════════════════════════════════════════════
 
 grpS  = "Sessions"
-tz    = input.string("America/New_York", "Timezone", group = grpS)
-nySes = input.session("0800-1700", "New York session", group = grpS, tooltip = "Use whole hours: the engine works on 1H candles.")
-onSes = input.session("1800-0800", "Last night (overnight)", group = grpS, tooltip = "Last night's range is the accumulation box. Symbols with no overnight trading (most stocks) use the previous New York session instead.")
+tz    = input.string("America/New_York", "Timezone", group = grpS, display = display.none)
+nySes = input.session("0800-1700", "New York session", group = grpS, tooltip = "Use whole hours: the engine works on 1H candles.", display = display.none)
+onSes = input.session("1800-0800", "Last night (overnight)", group = grpS, tooltip = "Last night's range is the accumulation box. Symbols with no overnight trading (most stocks) use the previous New York session instead.", display = display.none)
 
 grpR = "Rules (% of the average New York range)"
-avgN = input.int(20, "Average NY range: sessions", minval = 5, group = grpR)
-accP = input.float(60, "Accumulation 100% when last night's range ≤", minval = 5, maxval = 100, group = grpR)
-swP  = input.float(10, "Manipulation 100% when the stop run reaches ≥", minval = 1, group = grpR)
-brP  = input.float(35, "Breakout (not a stop run) when a 1H close is beyond by ≥", minval = 5, group = grpR)
+avgN = input.int(20, "Average NY range: sessions", minval = 5, group = grpR, display = display.none)
+accP = input.float(60, "Accumulation 100% when last night's range ≤", minval = 5, maxval = 100, group = grpR, display = display.none)
+swP  = input.float(10, "Manipulation 100% when the stop run reaches ≥", minval = 1, group = grpR, display = display.none)
+brP  = input.float(35, "Breakout (not a stop run) when a 1H close is beyond by ≥", minval = 5, group = grpR, display = display.none)
 
 grpD    = "Display"
-showBox = input.bool(true, "Boxes and markers", group = grpD)
-showTbl = input.bool(true, "Table", group = grpD)
-tblPos  = input.string(position.bottom_right, "Table position", options = [position.top_left, position.top_right, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = grpD)
-accCol  = input.color(#f9a825, "Accumulation", group = grpD)
-manCol  = input.color(#ba68c8, "Manipulation", group = grpD)
-absCol  = input.color(#42a5f5, "Absorption", group = grpD)
-bullCol = input.color(#00c853, "Distribution bull", group = grpD)
-bearCol = input.color(#ff1744, "Distribution bear", group = grpD)
+showBox = input.bool(true, "Boxes and markers", group = grpD, display = display.none)
+showTbl = input.bool(true, "Table", group = grpD, display = display.none)
+tblPos  = input.string(position.bottom_right, "Table position", options = [position.top_left, position.top_right, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], group = grpD, display = display.none)
+accCol  = input.color(#f9a825, "Accumulation", group = grpD, display = display.none)
+manCol  = input.color(#ba68c8, "Manipulation", group = grpD, display = display.none)
+absCol  = input.color(#42a5f5, "Absorption", group = grpD, display = display.none)
+bullCol = input.color(#00c853, "Distribution bull", group = grpD, display = display.none)
+bearCol = input.color(#ff1744, "Distribution bear", group = grpD, display = display.none)
 
 // ─── Engine: runs on 1H candles ───────────────────────────────────────────────
 clamp01(float x) => math.max(0.0, math.min(1.0, nz(x)))
