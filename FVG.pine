@@ -33,9 +33,10 @@ indicator("FVG", shorttitle = "FVG", overlay = true, max_boxes_count = 80, max_l
 //   4 · HIGHER TIMEFRAME: overlapping gaps from several timeframes merge into one zone (×2..×4) — e.g. set
 //       Timeframe 1 to 5 to see a 5m FVG nested inside a 1H FVG.
 //   ★ STRONGEST = ×2 or more timeframes, on the right side of the 50% equilibrium, and its 50% respected.
-//   SELL (exit)   · after a sized BUY (one open at a time), SELL the same shares when the BUY's stop is hit,
-//                   price enters a bear FVG zone, or price reaches the STRONG HIGH. No shorting. Never blocked by
-//                   the market filter. Label above the bar with the shares and P/L.
+//   DAY TRADES    · the rules of the backtest that gave $262.03: BUY only 9:45–14:30 (half days 11:30), max 2 a
+//                   day, one open at a time, on the CLOSE of the signal bar. SELL: half at T1 = 2R (stop to
+//                   breakeven), stop to breakeven at +1R, stop wins on a bar that hits both, the rest at the open of
+//                   the 15:45 bar (half days 12:45). No shorting; exits never blocked by the market filter.
 //   ALERTS
 //   FVG Bull Zone · price enters a bullish FVG zone drawn on the chart (×2+ zone, or the faint ×1 fallback);
 //                   blocked (gray "SKIP · market weak" label) when SPY, QQQ and IWM are all below VWAP (intraday).
@@ -93,6 +94,8 @@ grpZ = "Sizing"
 capital = input.float(10000.0, "Capital ($)", minval = 1, group = grpZ, display = display.none)
 maxRisk = input.float(200.0, "Max risk per trade ($)", minval = 1, group = grpZ, display = display.none)
 lot     = input.int(100, "Round to lots of (shares)", minval = 1, group = grpZ, tooltip = "Risk cap sets the size: rounded DOWN to this lot (never over the max risk). Full capital sets the size: rounded to the NEAREST lot. Under one lot: whole shares, rounded down.", display = display.none)
+
+halfDays = input.string("2026-11-27,2026-12-24", "Half days (yyyy-MM-dd, comma separated)", group = grpZ, tooltip = "On these days entries stop at 11:30 and the rest is sold at the open of the 12:45 bar.", display = display.none)
 
 grpS = "Style"
 colBull    = input.color(color.new(#4caf50, 0), "Bullish FVG fill (drawn light green)", group = grpS, display = display.none)
@@ -656,38 +659,86 @@ float buyStop  = stopBelow(bullHitLo)
 float slStop   = stopBelow(hlBot[1])
 [buySh, buyRisk, buyBy, buyOk, buyTxt] = sizeIt(buyEntry, buyStop)
 [slSh, slRisk, slBy, slOk, slTxt]      = sizeIt(buyEntry, slStop)
-// ───── SELL to exit: the open BUY (no shorting) is sold when its stop is hit, price enters a bear FVG zone, or
-// price reaches the STRONG HIGH. Exits are never blocked by the market filter. One BUY open at a time.
+// ───── Day-trade rules (the backtest that gave $262.03): entries 9:45–14:30 (half days 11:30) by the signal
+// bar's close, at most 2 a day, one BUY open at a time, entry on the CLOSE of the signal bar. Exits: T1 at 2R sells
+// half and moves the stop to breakeven; the stop also moves to breakeven once price reaches +1R (from the next bar);
+// the stop wins when a bar hits both; the rest is sold at the open of the 15:45 bar ("15:50"; half days: 12:45).
+// No shorting; exits are never blocked by the market filter.
+string tz    = "America/New_York"
+bool   half  = str.contains(halfDays, str.format_time(time, "yyyy-MM-dd", tz))
+int    mOpen = hour(time, tz) * 60 + minute(time, tz)               // bar start, minutes after midnight NY
+int    mEnt  = hour(time_close, tz) * 60 + minute(time_close, tz)   // entry time = the signal bar's close
+bool   inWin = mEnt >= 9 * 60 + 45 and mEnt <= (half ? 11 * 60 + 30 : 14 * 60 + 30)
+int    exitM = half ? 12 * 60 + 45 : 15 * 60 + 45
+bool   newDay = ta.change(dayofmonth(time, tz)) != 0
+var int    dayBuys  = 0
 var int    posSh    = 0
+var int    posLeft  = 0
 var float  posEntry = na
 var float  posStop  = na
+var float  posR     = na
+var bool   posT1    = false
+var float  posPL    = 0.0
 var int    posBar   = na
 var string posSrc   = ""
 bool   sellFire = false
 string sellTxt  = ""
 string sellTip  = ""
-if posSh > 0 and bar_index > posBar
-    bool stopHit = low <= posStop
-    string why = stopHit ? "stop " + f(posStop) + " hit" : bearZoneHit ? "bear FVG zone" : strongHighHit ? "STRONG HIGH" : ""
-    if why != ""
-        float px = stopHit ? math.min(open, posStop) : close     // a gap below the stop fills at the open
-        float pl = (px - posEntry) * posSh
+plTxt(float pl) => (pl >= 0 ? "+$" : "-$") + str.tostring(math.abs(pl), "#,##0.00")
+// a BUY still open from the previous day (no 15:45 bar): sold at that day's last close
+if newDay and posLeft > 0
+    float pl = posPL + (close[1] - posEntry) * posLeft
+    sellFire := true
+    sellTxt  := "SELL " + str.tostring(posLeft) + " sh @ " + f(close[1]) + " · day end · trade P/L " + plTxt(pl)
+    posLeft := 0, posSh := 0
+if newDay
+    dayBuys := 0
+if posLeft > 0 and bar_index > posBar
+    if mOpen >= exitM
+        float pl = posPL + (open - posEntry) * posLeft
         sellFire := true
-        sellTxt  := "SELL " + str.tostring(posSh) + " sh @ " + f(px) + " · " + why + " · P/L " + (pl >= 0 ? "+$" : "-$") + str.tostring(math.abs(pl), "#,##0.00")
-        sellTip  := "Exit of the " + posSrc + " BUY " + str.tostring(posSh) + " sh @ " + f(posEntry) + ", stop " + f(posStop)
+        sellTxt  := "SELL " + str.tostring(posLeft) + " sh @ " + f(open) + " · " + (half ? "12:45" : "15:50") + " exit · trade P/L " + plTxt(pl)
+        posLeft := 0
+    else if low <= posStop                                      // stop first, even if the target is hit in the same bar
+        float px = math.min(open, posStop)                      // a gap below the stop fills at the open
+        float pl = posPL + (px - posEntry) * posLeft
+        sellFire := true
+        sellTxt  := "SELL " + str.tostring(posLeft) + " sh @ " + f(px) + " · " + (posStop >= posEntry ? "breakeven stop" : "stop") + " · trade P/L " + plTxt(pl)
+        posLeft := 0
+    else
+        if not posT1 and high >= posEntry + 2 * posR
+            int halfSh = int(math.floor(posSh / 2))
+            float t1 = posEntry + 2 * posR
+            posPL   += (t1 - posEntry) * halfSh
+            posLeft -= halfSh
+            posT1   := true
+            posStop := math.max(posStop, posEntry)
+            sellFire := true
+            sellTxt  := "SELL " + str.tostring(halfSh) + " sh @ " + f(t1) + " · T1 2R · stop to breakeven " + f(posEntry)
+        if high >= posEntry + posR
+            posStop := math.max(posStop, posEntry)              // breakeven from the next bar
+    if sellFire
+        sellTip := posSrc + " BUY " + str.tostring(posSh) + " sh @ " + f(posEntry) + ", R " + f(posR)
+    if posLeft == 0
         posSh := 0, posEntry := na, posStop := na, posSrc := ""
 bool flat    = posSh == 0
-bool buyFire = bullZoneHit and not mktWeak and buyOk and flat
-bool buyBad  = bullZoneHit and not mktWeak and not buyOk and flat
-bool slFire  = strongLowHit and not mktWeak and slOk and flat
-bool slBad   = strongLowHit and not mktWeak and not slOk and flat
-// open the position (both signals on one bar: the FVG Bull Zone size)
+bool canBuy  = flat and inWin and dayBuys < 2 and barstate.isconfirmed   // entry on the CLOSE of the signal bar
+bool buyFire = bullZoneHit and not mktWeak and buyOk and canBuy
+bool buyBad  = bullZoneHit and not mktWeak and not buyOk and canBuy
+bool slFire  = strongLowHit and not mktWeak and slOk and canBuy and not buyFire
+bool slBad   = strongLowHit and not mktWeak and not slOk and canBuy and not buyFire
+// open the position (both signals on one bar: the FVG Bull Zone, as in the backtest)
 if buyFire or slFire
     posSh    := buyFire ? buySh : slSh
+    posLeft  := posSh
     posEntry := buyEntry
     posStop  := buyFire ? buyStop : slStop
+    posR     := buyEntry - posStop
+    posT1    := false
+    posPL    := 0.0
     posBar   := bar_index
     posSrc   := buyFire ? "FVG Bull Zone" : "Strong LOW"
+    dayBuys  += 1
 
 // one BUY label per bar below it (both signals on one bar: one line each; the text follows the close until the
 // bar closes), plus an alert() with the size for each signal
@@ -702,9 +753,9 @@ if buyFire or slFire
     else
         label.set_text(buyLbl, lblTxt)
 if buyFire
-    alert(syminfo.ticker + " FVG Bull Zone · " + buyTxt, alert.freq_once_per_bar)
+    alert(syminfo.ticker + " FVG Bull Zone · " + buyTxt, alert.freq_once_per_bar_close)
 if slFire
-    alert(syminfo.ticker + " Strong LOW · " + slTxt, alert.freq_once_per_bar)
+    alert(syminfo.ticker + " Strong LOW · " + slTxt, alert.freq_once_per_bar_close)
 // SELL label above the bar (one per bar) and an alert() with the shares and P/L
 var label sellLbl = na
 var int   sellBar = na
@@ -737,7 +788,7 @@ plot(buyFire ? buySh : na, "BUY shares (FVG Bull Zone)", display = display.data_
 plot(buyFire ? buyStop : na, "BUY stop (FVG Bull Zone)", display = display.data_window)
 plot(slFire ? slSh : na, "BUY shares (Strong LOW)", display = display.data_window)
 plot(slFire ? slStop : na, "BUY stop (Strong LOW)", display = display.data_window)
-plot(posSh > 0 ? posSh : na, "Open BUY shares", display = display.data_window)
+plot(posLeft > 0 ? posLeft : na, "Open BUY shares", display = display.data_window)
 plot(posSh > 0 ? posStop : na, "Open BUY stop", display = display.data_window)
 plot(mktStrong ? 1 : 0, "Market strong (SPY, QQQ, IWM all above VWAP)", display = display.data_window)
 plot(hlTop, "Top (strong high in a downtrend, weak high in an uptrend)", display = display.data_window)
