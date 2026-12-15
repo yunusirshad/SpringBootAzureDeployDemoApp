@@ -33,7 +33,10 @@ indicator("FVG", shorttitle = "FVG", overlay = true, max_boxes_count = 80, max_l
 //   4 · HIGHER TIMEFRAME: overlapping gaps from several timeframes merge into one zone (×2..×4) — e.g. set
 //       Timeframe 1 to 5 to see a 5m FVG nested inside a 1H FVG.
 //   ★ STRONGEST = ×2 or more timeframes, on the right side of the 50% equilibrium, and its 50% respected.
-//   ALERTS (only four)
+//   SELL (exit)   · after a sized BUY (one open at a time), SELL the same shares when the BUY's stop is hit,
+//                   price enters a bear FVG zone, or price reaches the STRONG HIGH. No shorting. Never blocked by
+//                   the market filter. Label above the bar with the shares and P/L.
+//   ALERTS
 //   FVG Bull Zone · price enters a bullish FVG zone drawn on the chart (×2+ zone, or the faint ×1 fallback);
 //                   blocked (gray "SKIP · market weak" label) when SPY, QQQ and IWM are all below VWAP (intraday).
 //                   Sized: BUY <shares> @ close, stop = zone low - 0.5 x ATR 14, full capital capped at the max risk
@@ -653,10 +656,38 @@ float buyStop  = stopBelow(bullHitLo)
 float slStop   = stopBelow(hlBot[1])
 [buySh, buyRisk, buyBy, buyOk, buyTxt] = sizeIt(buyEntry, buyStop)
 [slSh, slRisk, slBy, slOk, slTxt]      = sizeIt(buyEntry, slStop)
-bool buyFire = bullZoneHit and not mktWeak and buyOk
-bool buyBad  = bullZoneHit and not mktWeak and not buyOk
-bool slFire  = strongLowHit and not mktWeak and slOk
-bool slBad   = strongLowHit and not mktWeak and not slOk
+// ───── SELL to exit: the open BUY (no shorting) is sold when its stop is hit, price enters a bear FVG zone, or
+// price reaches the STRONG HIGH. Exits are never blocked by the market filter. One BUY open at a time.
+var int    posSh    = 0
+var float  posEntry = na
+var float  posStop  = na
+var int    posBar   = na
+var string posSrc   = ""
+bool   sellFire = false
+string sellTxt  = ""
+string sellTip  = ""
+if posSh > 0 and bar_index > posBar
+    bool stopHit = low <= posStop
+    string why = stopHit ? "stop " + f(posStop) + " hit" : bearZoneHit ? "bear FVG zone" : strongHighHit ? "STRONG HIGH" : ""
+    if why != ""
+        float px = stopHit ? math.min(open, posStop) : close     // a gap below the stop fills at the open
+        float pl = (px - posEntry) * posSh
+        sellFire := true
+        sellTxt  := "SELL " + str.tostring(posSh) + " sh @ " + f(px) + " · " + why + " · P/L " + (pl >= 0 ? "+$" : "-$") + str.tostring(math.abs(pl), "#,##0.00")
+        sellTip  := "Exit of the " + posSrc + " BUY " + str.tostring(posSh) + " sh @ " + f(posEntry) + ", stop " + f(posStop)
+        posSh := 0, posEntry := na, posStop := na, posSrc := ""
+bool flat    = posSh == 0
+bool buyFire = bullZoneHit and not mktWeak and buyOk and flat
+bool buyBad  = bullZoneHit and not mktWeak and not buyOk and flat
+bool slFire  = strongLowHit and not mktWeak and slOk and flat
+bool slBad   = strongLowHit and not mktWeak and not slOk and flat
+// open the position (both signals on one bar: the FVG Bull Zone size)
+if buyFire or slFire
+    posSh    := buyFire ? buySh : slSh
+    posEntry := buyEntry
+    posStop  := buyFire ? buyStop : slStop
+    posBar   := bar_index
+    posSrc   := buyFire ? "FVG Bull Zone" : "Strong LOW"
 
 // one BUY label per bar below it (both signals on one bar: one line each; the text follows the close until the
 // bar closes), plus an alert() with the size for each signal
@@ -674,6 +705,17 @@ if buyFire
     alert(syminfo.ticker + " FVG Bull Zone · " + buyTxt, alert.freq_once_per_bar)
 if slFire
     alert(syminfo.ticker + " Strong LOW · " + slTxt, alert.freq_once_per_bar)
+// SELL label above the bar (one per bar) and an alert() with the shares and P/L
+var label sellLbl = na
+var int   sellBar = na
+if sellFire
+    if sellBar != bar_index
+        sellBar := bar_index
+        sellLbl := label.new(bar_index, high, sellTxt, style = label.style_label_down, yloc = yloc.abovebar, color = colBearTxt, textcolor = color.white,
+             size = size.small, text_formatting = text.format_bold, tooltip = sellTip)
+    else
+        label.set_text(sellLbl, sellTxt)
+    alert(syminfo.ticker + " " + sellTxt, alert.freq_once_per_bar)
 // no usable stop (close already below the stop) or zero shares: no BUY, a gray label instead
 var int badBar = na
 if (buyBad or slBad) and badBar != bar_index and buyBar != bar_index
@@ -695,6 +737,8 @@ plot(buyFire ? buySh : na, "BUY shares (FVG Bull Zone)", display = display.data_
 plot(buyFire ? buyStop : na, "BUY stop (FVG Bull Zone)", display = display.data_window)
 plot(slFire ? slSh : na, "BUY shares (Strong LOW)", display = display.data_window)
 plot(slFire ? slStop : na, "BUY stop (Strong LOW)", display = display.data_window)
+plot(posSh > 0 ? posSh : na, "Open BUY shares", display = display.data_window)
+plot(posSh > 0 ? posStop : na, "Open BUY stop", display = display.data_window)
 plot(mktStrong ? 1 : 0, "Market strong (SPY, QQQ, IWM all above VWAP)", display = display.data_window)
 plot(hlTop, "Top (strong high in a downtrend, weak high in an uptrend)", display = display.data_window)
 plot(hlBot, "Bottom (strong low in an uptrend, weak low in a downtrend)", display = display.data_window)
@@ -707,5 +751,6 @@ plot(sz(s1T) + sz(s2T) + sz(s3T) + sz(s4T), "Live bearish FVGs (all timeframes)"
 // ───── Alerts: only these four ─────
 alertcondition(bearZoneHit and not mktStrong, "FVG Bear Zone", "{{ticker}} entered a BEAR FVG zone at {{close}}")
 alertcondition(buyFire, "FVG Bull Zone", "{{ticker}} entered a BULL FVG zone at {{close}} (size on the BUY label; for the size in the alert text use \"Any alert() function call\")")
+alertcondition(sellFire, "SELL (exit the BUY)", "{{ticker}} SELL: exit the open BUY at {{close}} (shares and P/L on the SELL label; for them in the alert text use \"Any alert() function call\")")
 alertcondition(slFire, "Strong LOW", "{{ticker}} reached the STRONG LOW at {{close}} (size on the BUY label; for the size in the alert text use \"Any alert() function call\")")
 alertcondition(strongHighHit and not mktStrong, "Strong HIGH", "{{ticker}} reached the STRONG HIGH at {{close}}")
