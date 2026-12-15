@@ -39,7 +39,8 @@ indicator("FVG", shorttitle = "FVG", overlay = true, max_boxes_count = 80, max_l
 //   FVG Bear Zone · price enters a bearish FVG zone drawn on the chart
 //   Strong LOW    · in an uptrend, price trades down to the STRONG LOW; blocked like FVG Bull Zone when the
 //                   market is weak
-//   Strong HIGH   · in a downtrend, price trades up to the STRONG HIGH
+//   Strong HIGH   · in a downtrend, price trades up to the STRONG HIGH; blocked (gray "SKIP · market strong"
+//                   label) when SPY, QQQ and IWM are all ABOVE VWAP (intraday)
 
 grpT = "Timeframes"
 tf1 = input.timeframe("15", "Timeframe 1", group = grpT, display = display.none)
@@ -80,7 +81,7 @@ hlTf     = input.timeframe("", "Structure timeframe (empty = the chart's)", grou
 hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group = grpH, tooltip = "A swing high is a bar higher than the next N bars (LuxAlgo's swing structure uses 50).", display = display.none)
 
 grpM = "Market filter"
-mktF = input.bool(true, "Skip longs when SPY, QQQ and IWM are all below VWAP", group = grpM, tooltip = "Intraday charts only. The FVG Bull Zone and Strong LOW alerts do not fire while SPY, QQQ and IWM are ALL below their regular-session VWAP; a gray 'SKIP · market weak' label marks the bar instead. If even one is above VWAP, the alerts work as before.", display = display.none)
+mktF = input.bool(true, "Skip longs when SPY, QQQ and IWM are all below VWAP (shorts when all above)", group = grpM, tooltip = "Intraday charts only. Longs: the FVG Bull Zone and Strong LOW alerts do not fire while SPY, QQQ and IWM are ALL below their regular-session VWAP; a gray 'SKIP · market weak' label goes below the bar. Shorts: the Strong HIGH alert does not fire while all three are ALL above VWAP; a gray 'SKIP · market strong' label goes above the bar. Otherwise the alerts work as before.", display = display.none)
 
 grpS = "Style"
 colBull    = input.color(color.new(#4caf50, 0), "Bullish FVG fill (drawn light green)", group = grpS, display = display.none)
@@ -245,10 +246,12 @@ hlTfUse = hlTf == "" ? timeframe.period : hlTf
 [hlTrend, hlTop, hlTopT, hlBot, hlBotT] = request.security(syminfo.tickerid, hlTfUse, structure(hlLen), lookahead = barmerge.lookahead_off)
 
 // ───── Market filter: SPY, QQQ and IWM all below their regular-session VWAP = weak market, skip longs ─────
-bool spyB = request.security(ticker.new("AMEX",   "SPY", session.regular), timeframe.period, close < ta.vwap(hlc3))
-bool qqqB = request.security(ticker.new("NASDAQ", "QQQ", session.regular), timeframe.period, close < ta.vwap(hlc3))
-bool iwmB = request.security(ticker.new("AMEX",   "IWM", session.regular), timeframe.period, close < ta.vwap(hlc3))
-bool mktWeak = mktF and timeframe.isintraday and spyB and qqqB and iwmB
+// each call returns [below VWAP, above VWAP]
+[spyB, spyA] = request.security(ticker.new("AMEX",   "SPY", session.regular), timeframe.period, [close < ta.vwap(hlc3), close > ta.vwap(hlc3)])
+[qqqB, qqqA] = request.security(ticker.new("NASDAQ", "QQQ", session.regular), timeframe.period, [close < ta.vwap(hlc3), close > ta.vwap(hlc3)])
+[iwmB, iwmA] = request.security(ticker.new("AMEX",   "IWM", session.regular), timeframe.period, [close < ta.vwap(hlc3), close > ta.vwap(hlc3)])
+bool mktWeak   = mktF and timeframe.isintraday and spyB and qqqB and iwmB     // all below VWAP: skip longs
+bool mktStrong = mktF and timeframe.isintraday and spyA and qqqA and iwmA     // all above VWAP: skip shorts
 
 atrC = ta.atr(14)
 names = array.from(tfName(tf1), tfName(tf2), tfName(tf3), tfName(tf4))
@@ -604,6 +607,12 @@ if (bullZoneHit or strongLowHit) and mktWeak and skipBar != bar_index
     string blocked = bullZoneHit and strongLowHit ? "FVG Bull Zone and Strong LOW alerts" : bullZoneHit ? "FVG Bull Zone alert" : "Strong LOW alert"
     label.new(bar_index, low, "SKIP · market weak", style = label.style_label_up, yloc = yloc.belowbar, color = color.new(#9e9e9e, 0), textcolor = color.white, size = size.small,
          tooltip = blocked + " blocked: SPY, QQQ and IWM are all below VWAP")
+// short side mirrored: a blocked Strong HIGH alert gets a gray label above the bar
+var int skipBarS = na
+if strongHighHit and mktStrong and skipBarS != bar_index
+    skipBarS := bar_index
+    label.new(bar_index, high, "SKIP · market strong", style = label.style_label_down, yloc = yloc.abovebar, color = color.new(#9e9e9e, 0), textcolor = color.white, size = size.small,
+         tooltip = "Strong HIGH alert blocked: SPY, QQQ and IWM are all above VWAP")
 
 // data window (last bar)
 plot(topBullAbs, "Strongest bull FVG absorbed %", display = display.data_window)
@@ -614,6 +623,7 @@ plot(bearFbLo, "Bear x1 fallback low", display = display.data_window)
 plot(bearFbHi, "Bear x1 fallback high", display = display.data_window)
 plot(hlTrend, "Structure trend (1 up, -1 down)", display = display.data_window)
 plot(mktWeak ? 1 : 0, "Market weak (SPY, QQQ, IWM all below VWAP)", display = display.data_window)
+plot(mktStrong ? 1 : 0, "Market strong (SPY, QQQ, IWM all above VWAP)", display = display.data_window)
 plot(hlTop, "Top (strong high in a downtrend, weak high in an uptrend)", display = display.data_window)
 plot(hlBot, "Bottom (strong low in an uptrend, weak low in a downtrend)", display = display.data_window)
 plot(eqhCount, "Strong EQH levels", display = display.data_window)
@@ -626,4 +636,4 @@ plot(sz(s1T) + sz(s2T) + sz(s3T) + sz(s4T), "Live bearish FVGs (all timeframes)"
 alertcondition(bearZoneHit, "FVG Bear Zone", "{{ticker}} entered a BEAR FVG zone at {{close}}")
 alertcondition(bullZoneHit and not mktWeak, "FVG Bull Zone", "{{ticker}} entered a BULL FVG zone at {{close}}")
 alertcondition(strongLowHit and not mktWeak, "Strong LOW", "{{ticker}} reached the STRONG LOW at {{close}}")
-alertcondition(strongHighHit, "Strong HIGH", "{{ticker}} reached the STRONG HIGH at {{close}}")
+alertcondition(strongHighHit and not mktStrong, "Strong HIGH", "{{ticker}} reached the STRONG HIGH at {{close}}")
