@@ -35,7 +35,9 @@ indicator("FVG", shorttitle = "FVG", overlay = true, max_boxes_count = 80, max_l
 //   ★ STRONGEST = ×2 or more timeframes, on the right side of the 50% equilibrium, and its 50% respected.
 //   ALERTS (only four)
 //   FVG Bull Zone · price enters a bullish FVG zone drawn on the chart (×2+ zone, or the faint ×1 fallback);
-//                   blocked (gray "SKIP · market weak" label) when SPY, QQQ and IWM are all below VWAP (intraday)
+//                   blocked (gray "SKIP · market weak" label) when SPY, QQQ and IWM are all below VWAP (intraday).
+//                   Sized: BUY <shares> @ close, stop = zone low - 0.5 x ATR 14, full capital capped at the max risk
+//                   (Sizing inputs). The sized text goes out through alert() ("Any alert() function call").
 //   FVG Bear Zone · price enters a bearish FVG zone drawn on the chart; blocked (gray "SKIP · market strong"
 //                   label) when SPY, QQQ and IWM are all ABOVE VWAP (intraday)
 //   Strong LOW    · in an uptrend, price trades down to the STRONG LOW; blocked like FVG Bull Zone when the
@@ -83,6 +85,11 @@ hlLen    = input.int(50, "Swing length (bars)", minval = 3, maxval = 200, group 
 
 grpM = "Market filter"
 mktF = input.bool(true, "Skip longs when SPY, QQQ and IWM are all below VWAP (shorts when all above)", group = grpM, tooltip = "Intraday charts only. Longs: the FVG Bull Zone and Strong LOW alerts do not fire while SPY, QQQ and IWM are ALL below their regular-session VWAP; a gray 'SKIP · market weak' label goes below the bar. Shorts: the FVG Bear Zone and Strong HIGH alerts do not fire while all three are ALL above VWAP; a gray 'SKIP · market strong' label goes above the bar. Otherwise the alerts work as before.", display = display.none)
+
+grpZ = "Sizing"
+capital = input.float(10000.0, "Capital ($)", minval = 1, group = grpZ, display = display.none)
+maxRisk = input.float(200.0, "Max risk per trade ($)", minval = 1, group = grpZ, display = display.none)
+lot     = input.int(100, "Round to lots of (shares)", minval = 1, group = grpZ, tooltip = "Risk cap sets the size: rounded DOWN to this lot (never over the max risk). Full capital sets the size: rounded to the NEAREST lot. Under one lot: whole shares, rounded down.", display = display.none)
 
 grpS = "Style"
 colBull    = input.color(color.new(#4caf50, 0), "Bullish FVG fill (drawn light green)", group = grpS, display = display.none)
@@ -363,10 +370,11 @@ drawZone(int left, float lo, float hi, color col, color tcol, int fillT, string 
     lbs.push(label.new(rx, lo, "FVG @ " + f(lo), xloc = xloc.bar_time, style = label.style_label_left, color = edge, textcolor = tagTxt, size = size.small, tooltip = "FVG bottom " + f(lo)))
 
 // draw the strongest zones of one side
-// returns [strongest zone absorbed %, fallback low, fallback high, price entered a drawn zone on this bar]
+// returns [strongest zone absorbed %, fallback low, fallback high, price entered a drawn zone on this bar, low of the zone entered]
 drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<float> gX, bool bull, color col, color tcol, float pdEq) =>
     bool hideWrong = pdMode == "Hide it" and not na(pdEq)
     bool hit = false
+    float hitLo = na
     ext = extend.none
     [zLo, zHi, zCLo, zCHi, zSc] = buildZones(gT, gB, gF, math.min(minScore, 2))
     int nz_ = zLo.size()
@@ -433,7 +441,9 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
         if fb >= 0
             fbLo := gB.get(fb)
             fbHi := gT.get(fb)
-            hit := hit or entered(fbLo, fbHi)
+            if entered(fbLo, fbHi)
+                hit := true
+                hitLo := fbLo
             float fbCE = (fbLo + fbHi) / 2
             string fbTxt = (bull ? "BULL FVG ×1  " : "BEAR FVG ×1  ") + names.get(gF.get(fb)) + "  (no confluence)\n" + f(fbLo) + " – " + f(fbHi) + "  ·  absorbed " + str.tostring(fbAbs, "#") + "%" + pdTag(bull, fbCE, pdEq) + "\n" + ceTag(bull, fbCE, fbAbs)
             string fbHead = (bull ? "BULL FVG ×1 @ " : "BEAR FVG ×1 @ ") + f(fbLo) + " – " + f(fbHi)
@@ -446,7 +456,9 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
     for c in chosen
         float lo = zLo.get(c)
         float hi = zHi.get(c)
-        hit := hit or entered(lo, hi)
+        if entered(lo, hi)
+            hit := true
+            hitLo := na(hitLo) ? lo : hitLo     // several entered: the strongest one (chosen first)
         int left = na(zOld.get(c)) ? time : zOld.get(c)
         float ce = (lo + hi) / 2
         bool respected = zAbs.get(c) >= 50 and (bull ? close > ce : close < ce)
@@ -463,7 +475,7 @@ drawSide(array<float> gT, array<float> gB, array<int> gF, array<int> gM, array<f
         if showFull
             lbs.push(label.new(time, ce, txt, xloc = xloc.bar_time, style = label.style_label_left,
                  color = lblBg, textcolor = col, size = size.normal, text_formatting = text.format_bold))
-    [chosen.size() > 0 ? zAbs.get(chosen.get(0)) : na, fbLo, fbHi, hit]
+    [chosen.size() > 0 ? zAbs.get(chosen.get(0)) : na, fbLo, fbHi, hit, hitLo]
 
 // merge equal highs / lows across timeframes and draw the strongest
 drawEq(array<float> P, array<int> N, array<int> F, array<int> M, bool isHigh, color col) =>
@@ -530,6 +542,7 @@ float bearFbHi = na
 int eqhCount = na
 int eqlCount = na
 bool bullZoneHit = false
+float bullHitLo = na
 bool bearZoneHit = false
 if barstate.islast
     for x in bxs
@@ -558,11 +571,12 @@ if barstate.islast
         bxs.push(box.new(pdL, pdEq, xEnd(), hlBot, xloc = xloc.bar_time, extend = extend.none, bgcolor = color.new(colDisc, 92), border_color = color.new(colDisc, 100), text = "DISCOUNT", text_color = color.new(colDisc, 20), text_size = size.normal, text_halign = text.align_right, text_valign = text.align_bottom, text_formatting = text.format_bold))
         lns.push(line.new(pdL, pdEq, xEnd(), pdEq, xloc = xloc.bar_time, extend = extend.none, color = colEqLine, width = 2, style = line.style_solid))
         lbs.push(label.new(time, pdEq, "EQUILIBRIUM @ " + f(pdEq), xloc = xloc.bar_time, style = label.style_label_left, color = color.new(colEqLine, 100), textcolor = colEqTxt, size = size.normal, text_formatting = text.format_bold, tooltip = "50% of the swing range" + (close > pdEq ? "  ·  price in PREMIUM" : "  ·  price in DISCOUNT")))
-    [aB, lB, hB, bHit] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull, colBullTxt, pdEq)
-    [aS, lS, hS, sHit] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear, colBearTxt, pdEq)
+    [aB, lB, hB, bHit, bLo] = drawSide(gbT, gbB, gbF, gbM, gbX, true, colBull, colBullTxt, pdEq)
+    [aS, lS, hS, sHit, sLo] = drawSide(gsT, gsB, gsF, gsM, gsX, false, colBear, colBearTxt, pdEq)
     topBullAbs := aB, bullFbLo := lB, bullFbHi := hB
     topBearAbs := aS, bearFbLo := lS, bearFbHi := hS
     bullZoneHit := bHit
+    bullHitLo := bLo
     bearZoneHit := sHit
 
     if showEq
@@ -616,6 +630,40 @@ if (bearZoneHit or strongHighHit) and mktStrong and skipBarS != bar_index
     label.new(bar_index, high, "SKIP · market strong", style = label.style_label_down, yloc = yloc.abovebar, color = color.new(#9e9e9e, 0), textcolor = color.white, size = size.small,
          tooltip = blockedS + " blocked: SPY, QQQ and IWM are all above VWAP")
 
+// ───── Sizing for the FVG Bull Zone BUY: full capital, capped at the max risk ─────
+// entry = this bar's close; stop = the entered zone's low minus 0.5 x ATR 14, rounded down to the cent
+float buyEntry = close
+float buyStop  = na(bullHitLo) ? na : math.floor((bullHitLo - 0.5 * nz(atrC)) * 100 + 1e-6) / 100
+float risk     = buyEntry - buyStop
+float capSh    = capital / buyEntry
+float riskSh   = not na(risk) and risk > 0 ? maxRisk / risk + 1e-9 : 0.0     // 1e-9: 200 / 0.40 must not give 499.99
+bool  byRisk   = riskSh < capSh
+float rawSh    = math.min(capSh, riskSh)
+// risk cap sets the size -> round DOWN (never over the max risk); full capital -> nearest lot
+int   buySh       = rawSh >= lot ? int((byRisk ? math.floor(rawSh / lot) : math.round(rawSh / lot)) * lot) : int(math.floor(rawSh))
+bool  sizeOk   = not na(risk) and risk > 0 and buySh > 0
+bool  buyFire  = bullZoneHit and not mktWeak and sizeOk
+bool  badStop  = bullZoneHit and not mktWeak and not sizeOk
+string buyTxt  = "BUY " + str.tostring(buySh) + " sh @ " + f(buyEntry) + " · stop " + f(buyStop) + " · risk $" + str.tostring(buySh * risk, "#,##0.00") + " · " + (byRisk ? "$" + str.tostring(maxRisk, "#,###") + " risk cap" : "full $" + str.tostring(capital, "#,###"))
+
+// BUY label below the bar (one per bar; its text follows the close until the bar closes), plus an alert() with the size
+var label buyLbl = na
+var int   buyBar = na
+if buyFire
+    if buyBar != bar_index
+        buyBar := bar_index
+        buyLbl := label.new(bar_index, low, buyTxt, style = label.style_label_up, yloc = yloc.belowbar, color = colBullTxt, textcolor = color.white,
+             size = size.small, text_formatting = text.format_bold, tooltip = "FVG Bull Zone entry, sized: capital $" + str.tostring(capital, "#,###") + ", max risk $" + str.tostring(maxRisk, "#,###"))
+        alert(syminfo.ticker + " FVG Bull Zone · " + buyTxt, alert.freq_once_per_bar)
+    else
+        label.set_text(buyLbl, buyTxt)
+// no usable stop (close already below the stop) or zero shares: no BUY, a gray label instead
+var int badBar = na
+if badStop and badBar != bar_index and buyBar != bar_index
+    badBar := bar_index
+    label.new(bar_index, low, "SKIP · bad stop", style = label.style_label_up, yloc = yloc.belowbar, color = color.new(#9e9e9e, 0), textcolor = color.white, size = size.small,
+         tooltip = "FVG Bull Zone entry skipped: entry " + f(buyEntry) + ", stop " + f(buyStop) + " gives no risk or 0 shares")
+
 // data window (last bar)
 plot(topBullAbs, "Strongest bull FVG absorbed %", display = display.data_window)
 plot(topBearAbs, "Strongest bear FVG absorbed %", display = display.data_window)
@@ -625,6 +673,8 @@ plot(bearFbLo, "Bear x1 fallback low", display = display.data_window)
 plot(bearFbHi, "Bear x1 fallback high", display = display.data_window)
 plot(hlTrend, "Structure trend (1 up, -1 down)", display = display.data_window)
 plot(mktWeak ? 1 : 0, "Market weak (SPY, QQQ, IWM all below VWAP)", display = display.data_window)
+plot(buyFire ? buySh : na, "BUY shares (FVG Bull Zone)", display = display.data_window)
+plot(buyFire ? buyStop : na, "BUY stop (FVG Bull Zone)", display = display.data_window)
 plot(mktStrong ? 1 : 0, "Market strong (SPY, QQQ, IWM all above VWAP)", display = display.data_window)
 plot(hlTop, "Top (strong high in a downtrend, weak high in an uptrend)", display = display.data_window)
 plot(hlBot, "Bottom (strong low in an uptrend, weak low in a downtrend)", display = display.data_window)
@@ -636,6 +686,6 @@ plot(sz(s1T) + sz(s2T) + sz(s3T) + sz(s4T), "Live bearish FVGs (all timeframes)"
 
 // ───── Alerts: only these four ─────
 alertcondition(bearZoneHit and not mktStrong, "FVG Bear Zone", "{{ticker}} entered a BEAR FVG zone at {{close}}")
-alertcondition(bullZoneHit and not mktWeak, "FVG Bull Zone", "{{ticker}} entered a BULL FVG zone at {{close}}")
+alertcondition(buyFire, "FVG Bull Zone", "{{ticker}} entered a BULL FVG zone at {{close}} (size on the BUY label; for the size in the alert text use \"Any alert() function call\")")
 alertcondition(strongLowHit and not mktWeak, "Strong LOW", "{{ticker}} reached the STRONG LOW at {{close}}")
 alertcondition(strongHighHit and not mktStrong, "Strong HIGH", "{{ticker}} reached the STRONG HIGH at {{close}}")
